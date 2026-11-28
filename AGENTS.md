@@ -26,6 +26,8 @@ These apply to every AI agent (Claude, Codex, Cursor, Antigravity, …) and ever
 - Never run SQL against `doctors`: no `execute_sql`, `apply_migration`, SQL editor, or `supabase db push` on production. Only atc1989 applies migrations to production.
 - Data fixes (`UPDATE`/`INSERT`/`DELETE`) are committed `.sql` files too, run on `sandbox` first. No one-off prod edits.
 - No destructive SQL (`DROP`, `TRUNCATE`, `DELETE` without `WHERE`) without atc1989's approval in chat.
+- New functions are callable by nobody but `service_role` until granted: add an explicit `grant execute ... to anon` or `to authenticated` only when the browser must call it. Functions that take prices, or create rows that earn something, stay server-only.
+- Partner functions identify the caller with `doctors.partner_session_email()`, never `auth.jwt() ->> 'email'`.
 - Add every new migration to the production checklist in `RELEASE.md`; production doesn't track which migrations ran.
 
 ## Secrets
