@@ -479,40 +479,18 @@ type RegistrationEmailTestResponse = {
 
 export async function registerDoctor(payload: RegistrationPayload) {
   if (isSupabaseConfigured && supabase) {
-    let { data, error } = await supabase.rpc("register_doctor", {
-      p_full_name: payload.fullName,
-      p_name_prefix: payload.namePrefix,
-      p_email: payload.email,
-      p_mobile: payload.mobile,
-      p_specialty: payload.specialty,
-      p_practice_location: payload.location,
-      p_referrer_slug: payload.referrerSlug || null,
-      p_where_did_you_find_us: payload.whereDidYouFindUs || "",
+    // Through the server: register_doctor is not callable from the browser, and the route is
+    // rate-limited per IP (each registration also earns a prize-wheel spin).
+    const res = await fetch("/api/register", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
     });
-
-    if (
-      error &&
-      (error.message?.includes("Could not find the function") ||
-        error.code === "PGRST202" ||
-        error.message?.includes("does not exist"))
-    ) {
-      const fallback = await supabase.rpc("register_doctor", {
-        p_full_name: payload.fullName,
-        p_name_prefix: payload.namePrefix,
-        p_email: payload.email,
-        p_mobile: payload.mobile,
-          p_specialty: payload.specialty,
-        p_practice_location: payload.location,
-        p_referrer_slug: payload.referrerSlug || null,
-      });
-      data = fallback.data;
-      error = fallback.error;
-    }
-
-    if (error) throw new Error(`Registration failed: ${error.message}`);
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.id) throw new Error(`Registration failed: ${data?.error ?? res.statusText}`);
 
     const registration = {
-      id: data as string,
+      id: data.id as string,
       ...payload,
     };
 
@@ -829,34 +807,19 @@ export async function sendSmsBlast(
   return (await res.json()) as SmsBlastResponse;
 }
 
+/**
+ * Places the order through the server, which prices the basket from the catalog and re-quotes
+ * shipping - the browser's amounts are only compared against, never stored.
+ */
 export async function createShopOrder(payload: ShopOrderInput): Promise<ShopOrder> {
-  if (!isSupabaseConfigured || !supabaseShop) throw new Error("Supabase is not configured.");
-
-  const { data, error } = await supabaseShop.rpc("create_shop_order", {
-    p_first_name: payload.firstName,
-    p_last_name: payload.lastName,
-    p_email: payload.email,
-    p_mobile: payload.mobile,
-    p_address: payload.address,
-    p_city: payload.city,
-    p_province: payload.province,
-    p_barangay: payload.barangay,
-    p_zip: payload.zip,
-    p_province_code: payload.provinceCode,
-    p_city_municipality_code: payload.cityMunicipalityCode,
-    p_barangay_code: payload.barangayCode,
-    p_shipping_region: payload.shippingRegion,
-    p_shipping_fee: payload.shippingFee,
-    p_shipping_weight_grams: payload.shippingWeightGrams,
-    p_total_amount: payload.totalAmount,
-    p_items: payload.items,
-    p_subtotal: payload.subtotal,
-    p_payment_method: payload.paymentMethod,
-    p_referral_slug: payload.referralSlug,
+  const res = await fetch("/api/shop/orders", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
   });
-
-  if (error) throw error;
-  return normalizeShopOrder(Array.isArray(data) ? data[0] : data);
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.order) throw new Error(data?.error ?? "We could not place your order. Please try again.");
+  return normalizeShopOrder(data.order);
 }
 
 export async function sendShopOrderEmail(orderId: string): Promise<void> {

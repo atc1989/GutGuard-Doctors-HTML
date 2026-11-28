@@ -122,6 +122,32 @@ export async function proxy(req: NextRequest) {
     return NextResponse.next();
   }
 
+  // Registration hands out a prize-wheel spin and an order writes a row and sends an email, so
+  // neither may be scripted freely. Per IP only; 50 registrations matches the booth allowance
+  // on sign-in codes above.
+  const throttled = (
+    {
+      "/api/register": ["rl:register:ip", 50, "Registration", "Too many registrations from your network. Wait a few minutes and try again."],
+      "/api/shop/orders": ["rl:shop-order:ip", 30, "Checkout", "Too many orders from your network. Wait a few minutes and try again."],
+    } as const
+  )[req.nextUrl.pathname as "/api/register" | "/api/shop/orders"];
+  if (throttled && req.method === "POST") {
+    const [prefix, count, what, message] = throttled;
+    const limiter = slidingLimiter(prefix, count, "10 m");
+    // ponytail: fails open without Redis (local dev); production must set the UPSTASH_* vars.
+    if (!limiter) return NextResponse.next();
+    const clientIp = req.headers.get("x-forwarded-for")?.split(",")[0].trim() || "127.0.0.1";
+    const result = await limiter.limit(clientIp).catch(() => null);
+    if (!result) return limiterUnavailable(what);
+    if (!result.success) {
+      return NextResponse.json(
+        { error: message },
+        { status: 429, headers: { "Retry-After": String(Math.ceil((result.reset - Date.now()) / 1000)) } },
+      );
+    }
+    return NextResponse.next();
+  }
+
   // Only gate the OTP proxy route; everything else passes through.
   if (req.nextUrl.pathname !== "/api/auth/send-otp") {
     return NextResponse.next();
