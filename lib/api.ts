@@ -858,15 +858,22 @@ export async function startMayaCheckout(orderId: string): Promise<{ redirectUrl?
  * Texts the buyer a checkout code. `skipped` means no SMS provider is configured, in which case
  * the payment gate is off too and the caller goes straight on to Maya.
  */
-export async function sendCheckoutCode(orderId: string): Promise<{ sent: boolean; skipped: boolean }> {
+export async function sendCheckoutCode(
+  orderId: string,
+  channel: "sms" | "email" = "sms",
+): Promise<{ sent: boolean; skipped: boolean; channel: "sms" | "email" }> {
   const response = await fetch("/api/shop/otp/send", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ orderId }),
+    body: JSON.stringify({ orderId, channel }),
   });
   const body = await response.json().catch(() => null);
-  if (!response.ok) throw new Error(body?.error ?? "We could not text your code. Try again.");
-  return { sent: Boolean(body?.sent), skipped: Boolean(body?.skipped) };
+  if (!response.ok) throw new Error(body?.error ?? "We could not send your code. Try again.");
+  return {
+    sent: Boolean(body?.sent),
+    skipped: Boolean(body?.skipped),
+    channel: body?.channel === "email" ? "email" : "sms",
+  };
 }
 
 export async function verifyCheckoutCode(orderId: string, code: string): Promise<void> {
