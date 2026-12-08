@@ -37,7 +37,8 @@ export default function OrderStatus({ orderCode }: { orderCode: string }) {
   // The buyer left the shop before entering their checkout code: the code step happens here instead.
   const [needsCode, setNeedsCode] = useState(false);
   const [codeSent, setCodeSent] = useState(false);
-  const [canResend, setCanResend] = useState(true);
+  // One lockout per channel: asking for a text right after the automatic email must not wait.
+  const [locked, setLocked] = useState({ sms: false, email: false });
   const [smsCode, setSmsCode] = useState("");
   const [notice, setNotice] = useState("");
   const pollsLeft = useRef(returnFlag === "success" ? POLL_ATTEMPTS : 0);
@@ -136,10 +137,11 @@ export default function OrderStatus({ orderCode }: { orderCode: string }) {
       }
       await load();
     } catch (caught) {
-      // The payment gate, not a Maya problem: offer the code step here. Nothing is sent until
-      // the buyer asks - a text costs a credit and a new code replaces the one they already hold.
+      // The payment gate, not a Maya problem: run the code step here. The code is emailed
+      // straight away because an email is free; a text costs a credit, so it waits for the button.
       if (caught instanceof Error && caught.name === "MobileNotVerified") {
         setNeedsCode(true);
+        await sendCode("email");
         return;
       }
       setError(caught instanceof Error ? caught.message : "Payment could not be started.");
@@ -164,9 +166,11 @@ export default function OrderStatus({ orderCode }: { orderCode: string }) {
       }
       setSmsCode("");
       setCodeSent(true);
-      // ponytail: a plain 60-second lockout, same as the shop drawer.
-      setCanResend(false);
-      window.setTimeout(() => setCanResend(true), 60_000);
+      // ponytail: a plain 60-second lockout, same as the shop drawer. Keyed by where the code
+      // really went, so an old function that texts instead of emailing still locks the text button.
+      const used = result.channel;
+      setLocked((current) => ({ ...current, [used]: true }));
+      window.setTimeout(() => setLocked((current) => ({ ...current, [used]: false })), 60_000);
       // Say where the code really went, which is not always where it was asked to go.
       setNotice(
         result.channel === "email"
@@ -316,13 +320,12 @@ export default function OrderStatus({ orderCode }: { orderCode: string }) {
             ) : (
               <p className="shop-note">Enter a 6-digit code before paying. Choose where we send it.</p>
             )}
-            <button type="button" className="shop-secondary" onClick={() => sendCode("sms")} disabled={isPaying || !canResend}>
-              {codeSent ? "Text me a new code" : "Text me the code"}
+            <button type="button" className="shop-secondary" onClick={() => sendCode("email")} disabled={isPaying || locked.email}>
+              {locked.email ? "A new email can be sent in a minute" : codeSent ? "Email me a new code" : "Email me the code"}
             </button>
-            <button type="button" className="shop-secondary" onClick={() => sendCode("email")} disabled={isPaying || !canResend}>
-              {codeSent ? "Email me a new code" : "Email me the code"}
+            <button type="button" className="shop-secondary" onClick={() => sendCode("sms")} disabled={isPaying || locked.sms}>
+              {locked.sms ? "A new text can be sent in a minute" : "Text me the code instead"}
             </button>
-            {codeSent && !canResend ? <p className="shop-note">A new code can be sent in a minute.</p> : null}
           </>
         ) : view.showPayButton ? (
           <button type="button" className="shop-primary" onClick={payNow} disabled={isPaying}>
