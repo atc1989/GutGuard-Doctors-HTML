@@ -2756,8 +2756,13 @@
 
 .shop-primary:disabled {
   background: var(--bone-soft);
-  color: var(--ink-4);
+  color: var(--ink-3);
   cursor: not-allowed;
+}
+
+/* The sub-line is bone-on-blue by default, which vanishes on the disabled bone background. */
+.shop-primary:disabled small {
+  color: var(--ink-3);
 }
 
 .shop-checkout-band {
@@ -3396,6 +3401,69 @@
 
 .shop-drawer .shop-success {
   min-height: 360px;
+}
+
+/* The page-size heading broke an order code over three lines in the narrow drawer. */
+.shop-drawer .shop-success h2 {
+  font-size: clamp(26px, 6.5vw, 32px);
+  line-height: 1.1;
+  text-wrap: balance;
+}
+
+/* Checkout code step: one clear task (type the code), resend choices below it, the way out last. */
+.shop-code-step {
+  gap: 10px;
+}
+
+.shop-code-step .shop-kicker {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.shop-code-step .shop-form {
+  width: min(100%, 340px);
+}
+
+.shop-code-step .shop-field input {
+  text-align: center;
+  font-size: 22px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.3em;
+}
+
+.shop-code-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.shop-code-actions .shop-secondary {
+  min-height: 44px;
+}
+
+.shop-secondary:disabled,
+.shop-secondary:disabled:hover {
+  border-color: var(--rule);
+  color: var(--ink-3);
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.shop-code-link {
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  color: var(--ink-3);
+  font-size: 13px;
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.shop-code-link:hover {
+  color: var(--blue);
 }
 
 .shop-checkout-band {

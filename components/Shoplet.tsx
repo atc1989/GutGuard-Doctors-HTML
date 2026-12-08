@@ -127,9 +127,12 @@ export default function Shoplet() {
   const [submitting, setSubmitting] = useState(false);
   const [createdCode, setCreatedCode] = useState("");
   const [createdOrderId, setCreatedOrderId] = useState("");
-  // The checkout code the buyer is texted before payment starts.
+  // The checkout code the buyer is sent before payment starts.
   const [smsCode, setSmsCode] = useState("");
-  const [canResend, setCanResend] = useState(false);
+  // Where the last code went, and a 60-second resend lockout per channel: asking for a text
+  // right after the automatic email must not wait.
+  const [codeChannel, setCodeChannel] = useState<"sms" | "email" | null>(null);
+  const [codeLocked, setCodeLocked] = useState({ sms: false, email: false });
   const [provinces, setProvinces] = useState<ProvinceOption[]>([]);
   const [localities, setLocalities] = useState<LocalityOption[]>([]);
   const [barangays, setBarangays] = useState<BarangayOption[]>([]);
@@ -457,20 +460,21 @@ export default function Shoplet() {
       setCreatedCode(order.order_code);
       setCreatedOrderId(order.id);
 
-      // Prove the mobile number before the payment starts. The order is already durable, so
-      // nothing is lost if the buyer stops here - their order page can still be paid later.
+      // A checkout code before the payment starts, emailed by default: an email is free and a
+      // text costs a credit, so texting is a button on the code step. The order is already
+      // durable, so nothing is lost if the buyer stops here - their order page can still be paid.
       let noProvider = false;
       try {
-        noProvider = (await sendCheckoutCode(order.id)).skipped;
+        const code = await sendCheckoutCode(order.id, "email");
+        noProvider = code.skipped;
+        if (code.sent) noteCodeSent(code.channel);
       } catch (codeError) {
         setStage("verify");
-        startResendTimer();
-        setSubmitError(codeError instanceof Error ? codeError.message : "We could not text your code.");
+        setSubmitError(codeError instanceof Error ? codeError.message : "We could not send your code.");
         return;
       }
       if (!noProvider) {
         setStage("verify");
-        startResendTimer();
         return;
       }
 
@@ -503,7 +507,7 @@ export default function Shoplet() {
       // The payment gate, not a Maya problem: send them back to the code step.
       if (caught instanceof Error && caught.name === "MobileNotVerified") {
         setStage("verify");
-        setSubmitError("Confirm your mobile number to continue.");
+        setSubmitError("Enter your checkout code to continue.");
         return;
       }
       setSubmitError(caught instanceof Error ? caught.message : "Maya checkout could not be started.");
@@ -519,9 +523,11 @@ export default function Shoplet() {
   }
 
   // ponytail: a plain 60-second lockout instead of a ticking countdown - the button says so.
-  function startResendTimer() {
-    setCanResend(false);
-    window.setTimeout(() => setCanResend(true), 60_000);
+  // Keyed by where the code really went, which is not always where it was asked to go.
+  function noteCodeSent(channel: "sms" | "email") {
+    setCodeChannel(channel);
+    setCodeLocked((current) => ({ ...current, [channel]: true }));
+    window.setTimeout(() => setCodeLocked((current) => ({ ...current, [channel]: false })), 60_000);
   }
 
   async function confirmCode(event: FormEvent<HTMLFormElement>) {
@@ -542,17 +548,21 @@ export default function Shoplet() {
     }
   }
 
-  async function resendCode() {
+  async function resendCode(channel: "sms" | "email") {
     if (!createdOrderId) return;
     setSubmitting(true);
     setSubmitError("");
     try {
-      await sendCheckoutCode(createdOrderId);
+      const code = await sendCheckoutCode(createdOrderId, channel);
+      if (code.skipped || !code.sent) {
+        throw new Error(
+          channel === "email" ? "We could not email your code. Try a text instead." : "We could not text your code. Try email instead.",
+        );
+      }
       setSmsCode("");
-      startResendTimer();
-      setSubmitError("A new code is on its way.");
+      noteCodeSent(code.channel);
     } catch (caught) {
-      setSubmitError(caught instanceof Error ? caught.message : "We could not text your code.");
+      setSubmitError(caught instanceof Error ? caught.message : "We could not send your code.");
     } finally {
       setSubmitting(false);
     }
@@ -851,12 +861,17 @@ export default function Shoplet() {
             </div>
 
             {stage === "verify" ? (
-              <section className="shop-success">
+              <section className="shop-success shop-code-step">
                 <CheckIcon />
-                <h2>Order {createdCode} saved.</h2>
-                <p>
-                  We texted a 6-digit code to {form.mobile || "your mobile"}. Enter it to open the secure Maya
-                  checkout.
+                <p className="shop-kicker">Order {createdCode} saved</p>
+                <h2>Enter your checkout code</h2>
+                <p role="status">
+                  {codeChannel === "email"
+                    ? `We emailed a 6-digit code to ${form.email || "your email"}.`
+                    : codeChannel === "sms"
+                      ? `We texted a 6-digit code to ${form.mobile || "your mobile"}.`
+                      : "Choose where we send your 6-digit code."}{" "}
+                  Enter it to open the secure Maya checkout.
                 </p>
                 <form className="shop-form" onSubmit={confirmCode}>
                   <label className="shop-field" htmlFor="sms-code">
@@ -881,10 +896,15 @@ export default function Shoplet() {
                     <ArrowRightIcon />
                   </button>
                 </form>
-                <button type="button" className="shop-secondary" onClick={resendCode} disabled={submitting || !canResend}>
-                  {canResend ? "Send me a new code" : "A new code can be sent in a minute"}
-                </button>
-                <Link className="shop-secondary" href={`/shop/order/${createdCode}`}>
+                <div className="shop-code-actions">
+                  <button type="button" className="shop-secondary" onClick={() => resendCode("email")} disabled={submitting || codeLocked.email}>
+                    {codeLocked.email ? "New email in a minute" : codeChannel === "email" ? "Email a new code" : "Email me the code"}
+                  </button>
+                  <button type="button" className="shop-secondary" onClick={() => resendCode("sms")} disabled={submitting || codeLocked.sms}>
+                    {codeLocked.sms ? "New text in a minute" : "Text me the code instead"}
+                  </button>
+                </div>
+                <Link className="shop-code-link" href={`/shop/order/${createdCode}`}>
                   Open my order page
                 </Link>
               </section>
