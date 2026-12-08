@@ -150,12 +150,15 @@ export async function POST(request: Request) {
   if (process.env.SMS_PROVIDER) {
     const { data: otp } = await supabase
       .from("shop_mobile_otps")
-      .select("mobile, verified_at")
+      .select("mobile, verified_at, expires_at")
       .eq("order_id", order.id)
       .maybeSingle();
     const sameNumber = otp?.mobile && phoneDigits(otp.mobile) === phoneDigits(order.mobile);
     if (!otp?.verified_at || !sameNumber) {
-      return NextResponse.json({ error: "Mobile not verified.", needsMobileVerification: true }, { status: 403 });
+      // A code sent at checkout is still usable: the order page asks for it instead of sending
+      // another, because a new code replaces the one already in the buyer's inbox.
+      const codePending = Boolean(otp && !otp.verified_at && new Date(otp.expires_at).getTime() > Date.now());
+      return NextResponse.json({ error: "Mobile not verified.", needsMobileVerification: true, codePending }, { status: 403 });
     }
   }
 
