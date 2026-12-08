@@ -210,7 +210,7 @@ function renderEmail(order: ShopOrder, kind: EmailKind, dbSchema: string) {
               ? "Our admin team will call you to confirm delivery details before we ship."
               : isOffline
                 ? "Our team will contact you using the details on your order to settle payment. Your order is confirmed once payment is approved."
-                : "Complete payment on Maya to reserve your stock - card, Maya wallet, QRPh, or online banking. Your order page below always has an up-to-date payment link."
+                : "Complete payment on Maya to reserve your stock - card, Maya wallet, QRPh, or online banking. Before the Maya payment opens you will be asked for a 6-digit checkout code: we sent it in a separate email, and your order page below can send a new one."
           }</p>
           <a href="${orderUrl}" style="display:inline-block;background:#0608A9;color:#F4F1EA;text-decoration:none;padding:14px 18px;font-weight:800;">${isPaid || isOffline ? "View your order" : "View order and pay"}</a>
           <table style="width:100%;border-collapse:collapse;margin-top:26px;font-size:14px;">

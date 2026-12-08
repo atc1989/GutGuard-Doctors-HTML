@@ -847,7 +847,10 @@ export async function startMayaCheckout(orderId: string): Promise<{ redirectUrl?
   if (!response.ok) {
     const error = new Error(body?.error ?? "Maya checkout could not be started.");
     // The caller sends the buyer back to the code step instead of showing this as a dead end.
-    if (body?.needsMobileVerification) error.name = "MobileNotVerified";
+    if (body?.needsMobileVerification) {
+      error.name = "MobileNotVerified";
+      Object.assign(error, { codePending: Boolean(body.codePending) });
+    }
     throw error;
   }
 

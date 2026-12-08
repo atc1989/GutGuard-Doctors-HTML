@@ -141,6 +141,12 @@ export default function OrderStatus({ orderCode }: { orderCode: string }) {
       // straight away because an email is free; a text costs a credit, so it waits for the button.
       if (caught instanceof Error && caught.name === "MobileNotVerified") {
         setNeedsCode(true);
+        // A code from checkout is still live: ask for that one. Sending another would kill it.
+        if ((caught as { codePending?: boolean }).codePending) {
+          setCodeSent(true);
+          setNotice("Enter the 6-digit checkout code we already sent you. Can't find it? Ask for a new one below.");
+          return;
+        }
         await sendCode("email");
         return;
       }
