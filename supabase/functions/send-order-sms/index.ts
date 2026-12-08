@@ -259,7 +259,7 @@ async function sendOtpEmail(supabase: ReturnType<typeof createClient>, schema: s
   const fromEmail = Deno.env.get("SHOP_ORDER_FROM_EMAIL") ?? "GutGuard Orders <onboarding@resend.dev>";
 
   // The payment gate matches this row's mobile against the order's, so store the order's own.
-  const mobile = normalizeSmsMobile(order.mobile) ?? (order.mobile ?? "").trim();
+  const mobile = normalizeSmsMobile(order.mobile) || (order.mobile ?? "").trim();
   if (!mobile) return jsonResponse({ error: "Order has no mobile number" }, 400);
 
   const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1_000_000).padStart(6, "0");
