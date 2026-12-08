@@ -27,6 +27,12 @@ export async function POST(request: NextRequest) {
   }
   if (!orderId) return NextResponse.json({ error: "Missing orderId" }, { status: 400 });
 
+  // The payment gate in /api/maya/checkout only stands when SMS_PROVIDER is set. An email can
+  // always be sent, so without this the shop would ask for a code that nothing checks.
+  if (channel === "email" && !process.env.SMS_PROVIDER) {
+    return NextResponse.json({ sent: false, skipped: true, channel });
+  }
+
   const supabase = getSupabaseAdmin();
   const { data, error } = await supabase.functions.invoke("send-order-sms", {
     body: { orderId, kind: "otp", action: "send", channel, schema: SHOP_SCHEMA },
