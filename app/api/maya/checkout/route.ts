@@ -139,7 +139,9 @@ export async function POST(request: Request) {
     );
   }
 
-  // The buyer must have proved their mobile number before we start a payment. Checked here,
+  // The buyer must have entered a checkout code before we start a payment. The code is texted to
+  // the order's mobile, or emailed to the order's address from the order page, so a verified row
+  // proves one of the two contacts, not always the mobile. Checked here,
   // after the recovery block above - a payment that was already taken must stay reconcilable -
   // and before the reservation below, so a blocked attempt leaves no CHECKOUT_CREATING behind.
   // Both this route and the retry button pass through here, which is why the gate is not in the

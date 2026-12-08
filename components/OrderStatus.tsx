@@ -1,11 +1,18 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { CheckIcon } from "@/components/Icons";
-import { getPublicShopOrder, reconcileMayaPayment, startMayaCheckout, type PublicShopOrder } from "@/lib/api";
+import {
+  getPublicShopOrder,
+  reconcileMayaPayment,
+  sendCheckoutCode,
+  startMayaCheckout,
+  verifyCheckoutCode,
+  type PublicShopOrder,
+} from "@/lib/api";
 
 // Maya redirects here with ?p=success|failure|cancel. That flag only picks the opening
 // copy - the payment result itself always comes from the webhook-written row, because
@@ -27,6 +34,12 @@ export default function OrderStatus({ orderCode }: { orderCode: string }) {
   const [isConfirming, setIsConfirming] = useState(returnFlag === "success");
   const [isPaying, setIsPaying] = useState(false);
   const [error, setError] = useState("");
+  // The buyer left the shop before entering their checkout code: the code step happens here instead.
+  const [needsCode, setNeedsCode] = useState(false);
+  const [codeSent, setCodeSent] = useState(false);
+  const [canResend, setCanResend] = useState(true);
+  const [smsCode, setSmsCode] = useState("");
+  const [notice, setNotice] = useState("");
   const pollsLeft = useRef(returnFlag === "success" ? POLL_ATTEMPTS : 0);
 
   const load = useCallback(async () => {
@@ -123,10 +136,65 @@ export default function OrderStatus({ orderCode }: { orderCode: string }) {
       }
       await load();
     } catch (caught) {
+      // The payment gate, not a Maya problem: offer the code step here. Nothing is sent until
+      // the buyer asks - a text costs a credit and a new code replaces the one they already hold.
+      if (caught instanceof Error && caught.name === "MobileNotVerified") {
+        setNeedsCode(true);
+        return;
+      }
       setError(caught instanceof Error ? caught.message : "Payment could not be started.");
     } finally {
       setIsPaying(false);
     }
+  }
+
+  async function sendCode(channel: "sms" | "email") {
+    if (!order) return;
+    setIsPaying(true);
+    setError("");
+    setNotice("");
+    try {
+      const result = await sendCheckoutCode(order.order_id, channel);
+      if (result.skipped || !result.sent) {
+        throw new Error(
+          channel === "email"
+            ? "We could not email your code. Please contact us with your order code."
+            : "We could not text your code. Try the email option instead.",
+        );
+      }
+      setSmsCode("");
+      setCodeSent(true);
+      // ponytail: a plain 60-second lockout, same as the shop drawer.
+      setCanResend(false);
+      window.setTimeout(() => setCanResend(true), 60_000);
+      // Say where the code really went, which is not always where it was asked to go.
+      setNotice(
+        result.channel === "email"
+          ? `We emailed a 6-digit code to ${order.email_masked}.`
+          : "We texted a 6-digit code to the mobile number on your order.",
+      );
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "We could not send your code. Try again.");
+    } finally {
+      setIsPaying(false);
+    }
+  }
+
+  async function confirmCode(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!order) return;
+    setIsPaying(true);
+    setError("");
+    setNotice("");
+    try {
+      await verifyCheckoutCode(order.order_id, smsCode);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "That code does not match.");
+      setIsPaying(false);
+      return;
+    }
+    setNeedsCode(false);
+    await payNow();
   }
 
   if (isLoading) {
@@ -219,7 +287,44 @@ export default function OrderStatus({ orderCode }: { orderCode: string }) {
 
         {error ? <div className="shop-error">{error}</div> : null}
 
-        {view.showPayButton ? (
+        {notice ? <p className="shop-note" role="status">{notice}</p> : null}
+
+        {view.showPayButton && needsCode ? (
+          <>
+            {codeSent ? (
+              <form className="shop-form" onSubmit={confirmCode}>
+                <label className="shop-field" htmlFor="sms-code">
+                  <span>Checkout code</span>
+                  <input
+                    id="sms-code"
+                    name="code"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    maxLength={6}
+                    placeholder="123456"
+                    value={smsCode}
+                    onChange={(event) => setSmsCode(event.target.value.replace(/\D/g, "").slice(0, 6))}
+                  />
+                </label>
+                <button type="submit" className="shop-primary" disabled={isPaying || smsCode.length !== 6}>
+                  <span>
+                    {isPaying ? "One moment" : `Confirm and pay ${peso(order.total_amount)}`}
+                    <small>Card, Maya wallet, QRPh or online banking</small>
+                  </span>
+                </button>
+              </form>
+            ) : (
+              <p className="shop-note">Enter a 6-digit code before paying. Choose where we send it.</p>
+            )}
+            <button type="button" className="shop-secondary" onClick={() => sendCode("sms")} disabled={isPaying || !canResend}>
+              {codeSent ? "Text me a new code" : "Text me the code"}
+            </button>
+            <button type="button" className="shop-secondary" onClick={() => sendCode("email")} disabled={isPaying || !canResend}>
+              {codeSent ? "Email me a new code" : "Email me the code"}
+            </button>
+            {codeSent && !canResend ? <p className="shop-note">A new code can be sent in a minute.</p> : null}
+          </>
+        ) : view.showPayButton ? (
           <button type="button" className="shop-primary" onClick={payNow} disabled={isPaying}>
             <span>
               {isPaying ? "Opening secure Maya checkout" : `Pay ${peso(order.total_amount)} with Maya`}

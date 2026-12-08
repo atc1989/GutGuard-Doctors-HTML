@@ -45,6 +45,8 @@ type RequestPayload = {
   /** "otp" only: "send" mails a new code, "verify" checks one the buyer typed. */
   action?: "send" | "verify";
   code?: string;
+  /** "otp" send only: "email" mails the code to the order's address instead of texting it. */
+  channel?: "sms" | "email";
   /** Which Postgres schema holds the order. "sandbox" for the mirrored system. */
   schema?: string;
 };
@@ -54,6 +56,7 @@ type ShopOrder = {
   order_code: string;
   payment_status: string;
   mobile: string | null;
+  email?: string | null;
   tracking_status?: string | null;
 };
 
@@ -64,7 +67,7 @@ serveWithCors(async (req) => {
   try {
     if (!(await isServiceRoleRequest(req))) return jsonResponse({ error: "Forbidden" }, 403);
 
-    const { orderId, kind = "paid", action = "send", code, schema } = (await req.json()) as RequestPayload;
+    const { orderId, kind = "paid", action = "send", code, channel, schema } = (await req.json()) as RequestPayload;
     const dbSchema = schema === "sandbox" || schema === "doctors" || schema === "public" ? schema : "doctors";
     if (!orderId) return jsonResponse({ error: "Missing orderId" }, 400);
     if (kind !== "otp" && !textsCustomer(kind)) return jsonResponse({ error: `Unknown SMS kind "${kind}"` }, 400);
@@ -79,6 +82,8 @@ serveWithCors(async (req) => {
     // some deployments of this one.
     const columns = kind === "shipped"
       ? "id, order_code, payment_status, mobile, tracking_status"
+      : kind === "otp"
+      ? "id, order_code, payment_status, mobile, email"
       : "id, order_code, payment_status, mobile";
     const { data, error } = await supabase
       .schema(dbSchema)
@@ -93,7 +98,7 @@ serveWithCors(async (req) => {
     if (kind === "otp") {
       return action === "verify"
         ? await verifyOtp(supabase, dbSchema, order, code)
-        : await sendOtp(supabase, dbSchema, order);
+        : await sendOtp(supabase, dbSchema, order, channel === "email" ? "email" : "sms");
     }
 
     // An unpaid order can never text, and the courier notice only goes out once the parcel is
@@ -205,7 +210,14 @@ async function recordAttempt(
  * Texts a fresh code and keeps only its hash. Resending replaces the stored code, so the last
  * text is the only one that works.
  */
-async function sendOtp(supabase: ReturnType<typeof createClient>, schema: string, order: ShopOrder) {
+async function sendOtp(
+  supabase: ReturnType<typeof createClient>,
+  schema: string,
+  order: ShopOrder,
+  channel: "sms" | "email",
+) {
+  if (channel === "email") return await sendOtpEmail(supabase, schema, order);
+
   const mobile = normalizeSmsMobile(order.mobile);
   if (!mobile) return jsonResponse({ error: "Order has no mobile number" }, 400);
 
@@ -231,7 +243,60 @@ async function sendOtp(supabase: ReturnType<typeof createClient>, schema: string
   if (saveError) throw new Error(`Could not store the checkout code: ${saveError.message}`);
 
   await provider.send({ to: mobile, message: otpMessage(code, OTP_TTL_MINUTES) });
-  return jsonResponse({ sent: true, provider: provider.name, expiresInMinutes: OTP_TTL_MINUTES });
+  return jsonResponse({ sent: true, channel: "sms", provider: provider.name, expiresInMinutes: OTP_TTL_MINUTES });
+}
+
+/**
+ * The same code, mailed to the address on the order: the way through for a buyer whose text never
+ * arrives or whose number was mistyped. It proves the email address, not the mobile number.
+ */
+async function sendOtpEmail(supabase: ReturnType<typeof createClient>, schema: string, order: ShopOrder) {
+  const email = (order.email ?? "").trim();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return jsonResponse({ error: "Order has no email address" }, 400);
+
+  const resendApiKey = Deno.env.get("RESEND_API_KEY");
+  if (!resendApiKey) return jsonResponse({ sent: false, skipped: true, reason: "no email provider" });
+  const fromEmail = Deno.env.get("SHOP_ORDER_FROM_EMAIL") ?? "GutGuard Orders <onboarding@resend.dev>";
+
+  // The payment gate matches this row's mobile against the order's, so store the order's own.
+  const mobile = normalizeSmsMobile(order.mobile) ?? (order.mobile ?? "").trim();
+  if (!mobile) return jsonResponse({ error: "Order has no mobile number" }, 400);
+
+  const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1_000_000).padStart(6, "0");
+  const { error: saveError } = await supabase
+    .schema(schema)
+    .from("shop_mobile_otps")
+    .upsert(
+      {
+        order_id: order.id,
+        mobile,
+        code_hash: await sha256Hex(code),
+        expires_at: new Date(Date.now() + OTP_TTL_MINUTES * 60_000).toISOString(),
+        attempts: 0,
+        verified_at: null,
+      },
+      { onConflict: "order_id" },
+    );
+  if (saveError) throw new Error(`Could not store the checkout code: ${saveError.message}`);
+
+  const response = await fetch("https://api.resend.com/emails", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${resendApiKey}`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      from: fromEmail,
+      to: [email],
+      subject: `Your GutGuard checkout code for order ${order.order_code}`,
+      html:
+        `<p>Your checkout code for order ${order.order_code} is</p>` +
+        `<p style="font-size:28px;font-weight:700;letter-spacing:4px">${code}</p>` +
+        `<p>It expires in ${OTP_TTL_MINUTES} minutes. Do not share it.</p>`,
+      reply_to: Deno.env.get("SHOP_ORDER_REPLY_TO") ?? undefined,
+    }),
+  });
+  // Resend's error body is safe to log: it never echoes the message, so the code stays out.
+  if (!response.ok) throw new Error(`Checkout code email failed: ${response.status} ${await response.text()}`);
+
+  return jsonResponse({ sent: true, channel: "email", expiresInMinutes: OTP_TTL_MINUTES });
 }
 
 /** Checks a code the buyer typed. Never says whether the code was wrong or merely expired. */
