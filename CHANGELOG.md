@@ -3,6 +3,7 @@
 User-visible changes only. Rules: see "Patch notes" in `AGENTS.md`.
 
 ## Unreleased
+- Order page: a Gutguard Daily order now shows shipping as "Free" instead of "For review".
 - Shop checkout: you can now order for someone else. Choose "Someone else" under "Who is it for?", add their full name and mobile number, and enter their address. The receipt and the checkout code still go to you; the order page, the receipt email and Admin → Orders show who the parcel is for. A Gutguard Daily plan bought for someone keeps delivering its refills to them.
 - Shop checkout: the form is grouped into Your order, You, Deliver to and Pay with, with one set of totals (Items, Shipping, Total today) after the address. The Pay button stays in view while you scroll; if something is missing it says what in one line under the button and puts the cursor in the first field to fix. The estimated parcel weight is no longer shown.
 - Shop: new Gutguard Daily monthly plan in three goals (Keep healthy, Feel better, Full recovery), delivered every 30 days with free delivery. It sits in a third Subscribe tab of the order card, next to Try first and Full protocol. The buyer ticks a consent box at checkout; three days before each refill we email a payment link (nothing is charged automatically), remind once on the due day, and skip a refill left unpaid for 7 days. Every plan email has a cancel link that needs no log-in. Admin: new Plans page (see each plan, edit its delivery details, cancel it) and a "Refill" label on refill orders.
