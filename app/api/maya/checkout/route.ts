@@ -22,6 +22,8 @@ type OrderRow = {
   last_name: string | null;
   email: string;
   mobile: string;
+  recipient_name: string | null;
+  recipient_mobile: string | null;
   address: string;
   city: string;
   province: string;
@@ -64,7 +66,7 @@ export async function POST(request: Request) {
   const { data, error } = await supabase
     .from("shop_orders")
     .select(
-      "id, order_code, status, payment_status, payment_method, customer_name, first_name, last_name, email, mobile, address, city, province, province_code, city_municipality_code, barangay, barangay_code, zip, shipping_fee, subtotal, total_amount, items, payment_attempts, created_at, maya_checkout_id, maya_checkout_url, maya_request_reference, maya_payment_id, maya_payment_status, paid_at, plan_id, renewal_due",
+      "id, order_code, status, payment_status, payment_method, customer_name, first_name, last_name, email, mobile, recipient_name, recipient_mobile, address, city, province, province_code, city_municipality_code, barangay, barangay_code, zip, shipping_fee, subtotal, total_amount, items, payment_attempts, created_at, maya_checkout_id, maya_checkout_url, maya_request_reference, maya_payment_id, maya_payment_status, paid_at, plan_id, renewal_due",
     )
     .eq("id", orderId)
     .single();
@@ -220,10 +222,11 @@ export async function POST(request: Request) {
         ...buyerName(order),
         contact: { phone: order.mobile, email: order.email },
         billingAddress: buildAddress(order),
+        // Paid for someone else: the parcel is theirs, the bill and the receipt email stay the payer's.
         shippingAddress: {
           ...buildAddress(order),
-          ...buyerName(order),
-          phone: order.mobile,
+          ...(order.recipient_name ? splitName(order.recipient_name) : buyerName(order)),
+          phone: order.recipient_mobile || order.mobile,
           email: order.email,
           shippingType: "ST",
         },
@@ -289,7 +292,12 @@ function buyerName(order: OrderRow) {
   const last = (order.last_name ?? "").trim();
   if (first && last) return { firstName: first, lastName: last };
 
-  const parts = (order.customer_name ?? "").trim().split(/\s+/).filter(Boolean);
+  return splitName(order.customer_name ?? "");
+}
+
+/** Maya wants both names: the last word is the surname, everything before it the first name. */
+function splitName(fullName: string) {
+  const parts = fullName.trim().split(/\s+/).filter(Boolean);
   if (parts.length === 0) return { firstName: "Customer", lastName: "Customer" };
   if (parts.length === 1) return { firstName: parts[0], lastName: parts[0] };
   return { firstName: parts.slice(0, -1).join(" "), lastName: parts[parts.length - 1] };

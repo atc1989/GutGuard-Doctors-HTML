@@ -556,6 +556,10 @@ export default function AdminOrders() {
               ["Name", selectedOrder.customer_name],
               ["Email", selectedOrder.email],
               ["Mobile", selectedOrder.mobile],
+              // Paid for someone else: the parcel and the courier's call go to this person.
+              ...(selectedOrder.recipient_name
+                ? [["Deliver to", `${selectedOrder.recipient_name} · ${selectedOrder.recipient_mobile ?? ""}`] as [string, string]]
+                : []),
               ["Delivery", formatDeliveryAddress(selectedOrder)],
               ["Shipping area", selectedOrder.shipping_region ?? ""],
               ["Weight", `${selectedOrder.shipping_weight_grams || 0} g`],

@@ -186,6 +186,8 @@ export type ShopOrderInput = {
   referralSlug: string;
   /** The buyer ticked the Gutguard Daily consent box. Required when the basket is a plan. */
   planConsent?: boolean;
+  /** Paying for someone else: who the parcel is for. The address fields are then theirs. */
+  recipient?: { name: string; mobile: string };
 };
 
 export type PublicShopOrder = {
@@ -197,6 +199,8 @@ export type PublicShopOrder = {
   maya_reference: string | null;
   maya_fund_source: string | null;
   first_name: string;
+  /** Set when the order was paid for someone else: who it is delivered to. */
+  recipient_first_name: string | null;
   email_masked: string;
   address: string;
   barangay: string;
@@ -234,6 +238,9 @@ export type ShopOrder = {
   last_name: string | null;
   email: string;
   mobile: string;
+  /** Paid for someone else: who the parcel is for. Null when the buyer ordered for themselves. */
+  recipient_name: string | null;
+  recipient_mobile: string | null;
   address: string;
   city: string;
   province: string;
@@ -931,6 +938,8 @@ export async function getPublicShopOrder(orderCode: string): Promise<PublicShopO
     maya_reference: typeof row.maya_reference === "string" ? row.maya_reference : null,
     maya_fund_source: typeof row.maya_fund_source === "string" ? row.maya_fund_source : null,
     first_name: String(row.first_name ?? ""),
+    // Absent until the order-recipient migration has run in this schema.
+    recipient_first_name: typeof row.recipient_first_name === "string" && row.recipient_first_name ? row.recipient_first_name : null,
     email_masked: String(row.email_masked ?? ""),
     address: String(row.address ?? ""),
     barangay: String(row.barangay ?? ""),
@@ -1793,6 +1802,8 @@ function normalizeShopOrder(row: unknown): ShopOrder {
     last_name: typeof order.last_name === "string" ? order.last_name : null,
     email: String(order.email ?? ""),
     mobile: String(order.mobile ?? ""),
+    recipient_name: typeof order.recipient_name === "string" && order.recipient_name ? order.recipient_name : null,
+    recipient_mobile: typeof order.recipient_mobile === "string" && order.recipient_mobile ? order.recipient_mobile : null,
     address: String(order.address ?? ""),
     city: String(order.city ?? ""),
     province: String(order.province ?? ""),

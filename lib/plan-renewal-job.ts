@@ -15,12 +15,14 @@ type Plan = PlanRow & {
   email: string; product_id: string; price: number; referral_slug: string | null;
   first_name: string; last_name: string; mobile: string;
   address: string; barangay: string; city: string; province: string; zip: string;
+  /** A gifted plan: who every refill is delivered to. */
+  recipient_name: string | null; recipient_mobile: string | null;
 };
 
 export type RenewalRunResult = { today: string; done: Record<RenewalAction["type"], number>; errors: string[] };
 
 const PLAN_COLUMNS =
-  "id, status, started_on, email, product_id, price, referral_slug, first_name, last_name, mobile, address, barangay, city, province, zip";
+  "id, status, started_on, email, product_id, price, referral_slug, first_name, last_name, mobile, address, barangay, city, province, zip, recipient_name, recipient_mobile";
 
 export async function runPlanRenewals(now = new Date()): Promise<RenewalRunResult> {
   const today = manilaDate(now);
@@ -145,7 +147,12 @@ export async function runPlanRenewals(now = new Date()): Promise<RenewalRunResul
     const row = (Array.isArray(data) ? data[0] : data) as { id?: string } | null;
     if (error || !row?.id) throw new Error(error?.message ?? "create_shop_order returned no order");
 
-    const mark = await supabase.from("shop_orders").update({ plan_id: plan.id, renewal_due: due }).eq("id", row.id);
+    const mark = await supabase.from("shop_orders").update({
+      plan_id: plan.id,
+      renewal_due: due,
+      recipient_name: plan.recipient_name,
+      recipient_mobile: plan.recipient_mobile,
+    }).eq("id", row.id);
     if (mark.error) {
       // Most likely a refill for this due date already exists (two runs at once): drop this one.
       await supabase.from("shop_orders").update({ status: "cancelled" }).eq("id", row.id);
