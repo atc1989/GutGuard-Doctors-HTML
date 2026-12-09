@@ -129,8 +129,9 @@ export async function proxy(req: NextRequest) {
     {
       "/api/register": ["rl:register:ip", 50, "Registration", "Too many registrations from your network. Wait a few minutes and try again."],
       "/api/shop/orders": ["rl:shop-order:ip", 30, "Checkout", "Too many orders from your network. Wait a few minutes and try again."],
+      "/api/shop/plans/cancel": ["rl:plan-cancel:ip", 30, "Plan cancellation", "Too many attempts from your network. Wait a few minutes and try again."],
     } as const
-  )[req.nextUrl.pathname as "/api/register" | "/api/shop/orders"];
+  )[req.nextUrl.pathname as "/api/register" | "/api/shop/orders" | "/api/shop/plans/cancel"];
   if (throttled && req.method === "POST") {
     const [prefix, count, what, message] = throttled;
     const limiter = slidingLimiter(prefix, count, "10 m");

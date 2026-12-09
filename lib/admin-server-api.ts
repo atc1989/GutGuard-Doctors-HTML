@@ -133,6 +133,8 @@ function normalizeShopOrder(row: unknown): ShopOrder {
     admin_notes: typeof order.admin_notes === "string" ? order.admin_notes : null,
     sales_channel: order.sales_channel === "store" ? "store" : "online",
     fulfillment: cleanFulfillment(order),
+    plan_id: typeof order.plan_id === "string" ? order.plan_id : null,
+    renewal_due: typeof order.renewal_due === "string" ? order.renewal_due : null,
     created_at: String(order.created_at ?? ""),
     updated_at: String(order.updated_at ?? ""),
   };

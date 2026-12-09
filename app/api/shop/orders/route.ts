@@ -1,8 +1,8 @@
 import { NextResponse } from "next/server";
 import type { ShopOrderInput } from "@/lib/api";
-import { loadCatalog, priceOrderLines } from "@/lib/catalog";
+import { loadCatalog, planInOrder, PLAN_CONSENT_VERSION, priceOrderLines } from "@/lib/catalog";
 import { verifyOrderAddress } from "@/lib/order-address";
-import { quoteShipping } from "@/lib/shipping";
+import { estimateShippingWeight, quoteShipping } from "@/lib/shipping";
 import { getSupabaseAdmin, isSupabaseAdminConfigured } from "@/lib/supabase-admin";
 
 export const runtime = "nodejs";
@@ -54,6 +54,23 @@ export async function POST(request: Request) {
     const items = priceOrderLines(lines, products, promos);
     if (!items) return NextResponse.json({ error: UNVERIFIED }, { status: 409 });
 
+    // Gutguard Daily is ordered on its own, with the buyer's consent, one plan per email.
+    const plan = planInOrder(lines, products);
+    if (plan === "mixed") {
+      return NextResponse.json({ error: "Gutguard Daily is ordered on its own. Please remove the other items, or order them separately." }, { status: 409 });
+    }
+    if (plan) {
+      if (input.planConsent !== true) {
+        return NextResponse.json({ error: "Please tick the box to agree to the monthly plan." }, { status: 400 });
+      }
+      const existing = await supabase
+        .from("shop_plans").select("id").eq("email", text(input.email).toLowerCase()).eq("status", "active").limit(1);
+      if (existing.error) throw existing.error;
+      if (existing.data?.length) {
+        return NextResponse.json({ error: "This email already has a Gutguard Daily plan. To change it, cancel the plan from the link in any plan email, then order again." }, { status: 409 });
+      }
+    }
+
     // Shipping is priced from the province code, so the address must be that real place.
     const provinceCode = text(input.provinceCode);
     const addressProblem = await verifyOrderAddress({
@@ -72,8 +89,11 @@ export async function POST(request: Request) {
       );
     }
 
-    const shipping = quoteShipping(items, { provinceCode });
-    if (shipping.error || shipping.fee <= 0) {
+    // Delivery is free on plans; everything else is quoted from the province and weight.
+    const shipping = plan
+      ? { label: "Free delivery", fee: 0, weightGrams: estimateShippingWeight(items), error: "" }
+      : quoteShipping(items, { provinceCode });
+    if (shipping.error || (!plan && shipping.fee <= 0)) {
       return NextResponse.json({ error: shipping.error || UNVERIFIED }, { status: 409 });
     }
 
@@ -110,6 +130,18 @@ export async function POST(request: Request) {
     if (error) throw error;
     const order = Array.isArray(data) ? data[0] : data;
     if (!order?.id) throw new Error("The order was not created.");
+
+    if (plan) {
+      const consent = await supabase
+        .from("shop_orders")
+        .update({ plan_consent_at: new Date().toISOString(), plan_consent_version: PLAN_CONSENT_VERSION })
+        .eq("id", order.id);
+      if (consent.error) {
+        // A plan order without its consent record must not be payable.
+        await supabase.from("shop_orders").update({ status: "cancelled" }).eq("id", order.id);
+        throw consent.error;
+      }
+    }
 
     // Only what the checkout screen needs - not the whole row, which carries admin fields.
     return NextResponse.json({ order: { id: order.id, order_code: order.order_code } });

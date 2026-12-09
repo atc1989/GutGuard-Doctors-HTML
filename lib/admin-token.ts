@@ -11,6 +11,7 @@ export const ADMIN_SESSION_MS = 8 * 60 * 60 * 1000;
 export const ADMIN_MODULES = [
   "orders",
   "products",
+  "plans",
   "promos",
   "referred-shops",
   "doctors",

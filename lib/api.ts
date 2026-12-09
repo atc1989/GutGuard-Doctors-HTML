@@ -184,6 +184,8 @@ export type ShopOrderInput = {
   subtotal: number;
   paymentMethod: string;
   referralSlug: string;
+  /** The buyer ticked the Gutguard Daily consent box. Required when the basket is a plan. */
+  planConsent?: boolean;
 };
 
 export type PublicShopOrder = {
@@ -250,6 +252,9 @@ export type ShopOrder = {
   /** "store" = added by an admin (Add order); "online" = shop checkout. */
   sales_channel: "online" | "store";
   fulfillment: OrderFulfillment;
+  /** Gutguard Daily: the plan this order belongs to. A refill also has renewal_due (YYYY-MM-DD). */
+  plan_id: string | null;
+  renewal_due: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -847,7 +852,10 @@ export async function startMayaCheckout(orderId: string): Promise<{ redirectUrl?
   if (!response.ok) {
     const error = new Error(body?.error ?? "Maya checkout could not be started.");
     // The caller sends the buyer back to the code step instead of showing this as a dead end.
-    if (body?.needsMobileVerification) error.name = "MobileNotVerified";
+    if (body?.needsMobileVerification) {
+      error.name = "MobileNotVerified";
+      Object.assign(error, { codePending: Boolean(body.codePending) });
+    }
     throw error;
   }
 
@@ -858,15 +866,22 @@ export async function startMayaCheckout(orderId: string): Promise<{ redirectUrl?
  * Texts the buyer a checkout code. `skipped` means no SMS provider is configured, in which case
  * the payment gate is off too and the caller goes straight on to Maya.
  */
-export async function sendCheckoutCode(orderId: string): Promise<{ sent: boolean; skipped: boolean }> {
+export async function sendCheckoutCode(
+  orderId: string,
+  channel: "sms" | "email" = "sms",
+): Promise<{ sent: boolean; skipped: boolean; channel: "sms" | "email" }> {
   const response = await fetch("/api/shop/otp/send", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ orderId }),
+    body: JSON.stringify({ orderId, channel }),
   });
   const body = await response.json().catch(() => null);
-  if (!response.ok) throw new Error(body?.error ?? "We could not text your code. Try again.");
-  return { sent: Boolean(body?.sent), skipped: Boolean(body?.skipped) };
+  if (!response.ok) throw new Error(body?.error ?? "We could not send your code. Try again.");
+  return {
+    sent: Boolean(body?.sent),
+    skipped: Boolean(body?.skipped),
+    channel: body?.channel === "email" ? "email" : "sms",
+  };
 }
 
 export async function verifyCheckoutCode(orderId: string, code: string): Promise<void> {
@@ -1795,6 +1810,8 @@ function normalizeShopOrder(row: unknown): ShopOrder {
     admin_notes: typeof order.admin_notes === "string" ? order.admin_notes : null,
     sales_channel: order.sales_channel === "store" ? "store" : "online",
     fulfillment: cleanFulfillment(order),
+    plan_id: typeof order.plan_id === "string" ? order.plan_id : null,
+    renewal_due: typeof order.renewal_due === "string" ? order.renewal_due : null,
     created_at: String(order.created_at ?? ""),
     updated_at: String(order.updated_at ?? ""),
   };

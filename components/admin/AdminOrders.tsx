@@ -246,7 +246,18 @@ export default function AdminOrders() {
         id: "order",
         accessorKey: "created_at",
         meta: { label: "Order", csv: (order) => order.order_code },
-        cell: ({ row }) => <CellStack title={row.original.order_code} sub={formatAdminDate(row.original.created_at)} />,
+        cell: ({ row }) => <CellStack
+            title={
+              row.original.renewal_due ? (
+                <span className="inline-flex items-center gap-2">
+                  {row.original.order_code}
+                  <Badge>Refill</Badge>
+                </span>
+              ) : (
+                row.original.order_code
+              )
+            }
+            sub={formatAdminDate(row.original.created_at)} />,
       },
       {
         id: "created",

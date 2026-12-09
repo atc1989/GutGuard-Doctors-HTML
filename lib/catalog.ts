@@ -1,7 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { ShopOrderItem } from "@/lib/api";
 
-export type ProductKind = "protocol" | "trial";
+export type ProductKind = "protocol" | "trial" | "plan";
 export type ProductStatus = "active" | "hidden" | "archived";
 
 /** A row of the `products` table. `id` never changes - orders and promos reference it. */
@@ -52,7 +52,7 @@ export function normalizeProduct(row: Record<string, unknown>): Product {
   const status = PRODUCT_STATUSES.find((value) => value === row.status) ?? "hidden";
   return {
     id: String(row.id ?? ""),
-    kind: row.kind === "trial" ? "trial" : "protocol",
+    kind: row.kind === "trial" || row.kind === "plan" ? row.kind : "protocol",
     name: String(row.name ?? ""),
     phase: String(row.phase ?? ""),
     days: Number(row.days) || 0,
@@ -174,9 +174,49 @@ export function priceOrderLines(
     const qty = Number(line?.qty);
     if (!product || !Number.isInteger(qty) || qty < 1 || qty > MAX_QTY_PER_LINE) return null;
     const price = promoPrice(product.id, product.price, promos, at).price;
-    items.push({ id: product.id, name: `SynBIOTIC+ ${product.name}`, caps: product.caps, price, qty });
+    items.push({ id: product.id, name: orderLineName(product), caps: product.caps, price, qty });
   }
   return items;
+}
+
+/** The name an order line carries. Plans are Gutguard Daily goals, not SynBIOTIC+ packages. */
+export const orderLineName = (product: Product) =>
+  product.kind === "plan" ? `Gutguard Daily: ${product.name}` : `SynBIOTIC+ ${product.name}`;
+
+// ─── Gutguard Daily plans ───────────────────────────────────────────────────
+
+/** Wording version stored with the buyer's tick. Change it whenever PLAN_CONSENT_TEXT changes. */
+export const PLAN_CONSENT_VERSION = "2026-12-09";
+export const PLAN_CONSENT_TEXT =
+  "I agree that Gutguard Daily is delivered every 30 days and that I will be sent a payment link for each refill at this price until I cancel. I can cancel anytime from the link in any plan email.";
+
+/**
+ * The plan product when the lines are exactly one plan, quantity 1. "mixed" when a plan is
+ * combined with anything else (never sold that way), null when no line is a plan.
+ */
+export function planInOrder(lines: { id?: string; qty?: number }[], products: Product[]): Product | "mixed" | null {
+  const isPlan = (line: { id?: string }) => products.find((p) => p.id === line?.id)?.kind === "plan";
+  if (!Array.isArray(lines) || !lines.some(isPlan)) return null;
+  if (lines.length !== 1 || Number(lines[0].qty) !== 1) return "mixed";
+  return products.find((p) => p.id === lines[0].id) ?? null;
+}
+
+/**
+ * verifyOrderAmounts for a refill order: one line of the plan's product at the price the buyer
+ * agreed to at sign-up (not today's product price, and the product may be hidden by now), with
+ * free delivery. Null means nothing may be charged.
+ */
+export function verifyRefillAmounts(
+  order: { items: ShopOrderItem[]; shipping_fee: number | string; total_amount: number | string },
+  plan: { product_id: string; price: number },
+) {
+  const items = Array.isArray(order.items) ? order.items : [];
+  const item = items[0];
+  if (items.length !== 1 || item.id !== plan.product_id || Number(item.qty) !== 1) return null;
+  if (!(plan.price > 0) || Number(item.price) !== plan.price) return null;
+  if (Number(order.shipping_fee) !== 0) return null;
+  if (Math.round(Number(order.total_amount) * 100) !== plan.price * 100) return null;
+  return { subtotal: plan.price, shippingFee: 0, total: plan.price };
 }
 
 // ─── Promos ─────────────────────────────────────────────────────────────────

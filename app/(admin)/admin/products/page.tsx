@@ -32,7 +32,7 @@ const STATUSES: { value: ProductStatus; label: string; help: string; tone: "gree
   { value: "hidden", label: "Hidden", help: "Not in the shop. Still in promos, so it's easy to bring back.", tone: "gray" },
   { value: "archived", label: "Archived", help: "Retired. Not in the shop or the promo picker. Never deleted.", tone: "gray" },
 ];
-const KIND_LABEL: Record<Product["kind"], string> = { protocol: "Protocol", trial: "Try first" };
+const KIND_LABEL: Record<Product["kind"], string> = { protocol: "Protocol", trial: "Try first", plan: "Gutguard Daily" };
 
 async function request<T>(url: string, body?: unknown): Promise<T> {
   const res = await fetch(url, {
@@ -300,7 +300,7 @@ export default function AdminProductsPage() {
                   <Input id="product-tag" value={draft.tag} placeholder="Popular" onChange={(e) => edit({ tag: e.target.value })} />
                 </Field>
               </>
-            ) : (
+            ) : draft.kind === "plan" ? null : (
               <Field label="Image" htmlFor="product-image">
                 <Select
                   id="product-image"
@@ -315,11 +315,13 @@ export default function AdminProductsPage() {
             </Field>
           </div>
 
+          {draft.kind !== "trial" ? (
+            <Field label="Dosage line" htmlFor="product-dosage" hint="Shown on the product card.">
+              <Input id="product-dosage" value={draft.dosage} placeholder="2–4 capsules a day" onChange={(e) => edit({ dosage: e.target.value })} />
+            </Field>
+          ) : null}
           {draft.kind === "protocol" ? (
             <>
-              <Field label="Dosage line" htmlFor="product-dosage" hint="Shown on the product card.">
-                <Input id="product-dosage" value={draft.dosage} placeholder="2–4 capsules a day" onChange={(e) => edit({ dosage: e.target.value })} />
-              </Field>
               <Field label="What's included" htmlFor="product-includes" hint="One per line. Shown when the product is selected.">
                 <Textarea
                   id="product-includes"

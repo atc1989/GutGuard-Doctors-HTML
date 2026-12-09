@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { loadCatalog, verifyOrderAmounts } from "@/lib/catalog";
+import { loadCatalog, planInOrder, verifyOrderAmounts, verifyRefillAmounts } from "@/lib/catalog";
 import { createMayaCheckout, isMayaConfigured, toMayaAmount } from "@/lib/maya";
 import { verifyOrderAddress } from "@/lib/order-address";
 import { expectedShippingFee } from "@/lib/shipping";
@@ -42,6 +42,8 @@ type OrderRow = {
   maya_payment_status: string | null;
   paid_at: string | null;
   created_at: string;
+  plan_id: string | null;
+  renewal_due: string | null;
 };
 
 export async function POST(request: Request) {
@@ -62,7 +64,7 @@ export async function POST(request: Request) {
   const { data, error } = await supabase
     .from("shop_orders")
     .select(
-      "id, order_code, status, payment_status, payment_method, customer_name, first_name, last_name, email, mobile, address, city, province, province_code, city_municipality_code, barangay, barangay_code, zip, shipping_fee, subtotal, total_amount, items, payment_attempts, created_at, maya_checkout_id, maya_checkout_url, maya_request_reference, maya_payment_id, maya_payment_status, paid_at",
+      "id, order_code, status, payment_status, payment_method, customer_name, first_name, last_name, email, mobile, address, city, province, province_code, city_municipality_code, barangay, barangay_code, zip, shipping_fee, subtotal, total_amount, items, payment_attempts, created_at, maya_checkout_id, maya_checkout_url, maya_request_reference, maya_payment_id, maya_payment_status, paid_at, plan_id, renewal_due",
     )
     .eq("id", orderId)
     .single();
@@ -120,8 +122,21 @@ export async function POST(request: Request) {
   // Same reads and fallbacks as the shop, so both agree on every price.
   const { products, promos } = await loadCatalog(supabase);
 
+  // A Gutguard Daily refill (made by the daily job) is priced from its plan: the price agreed at
+  // sign-up and free delivery. Nothing is priced from its address, which staff may have edited.
+  const isRefill = Boolean(order.plan_id && order.renewal_due);
+  let refillPlan: { product_id: string; price: number; status: string } | null = null;
+  if (isRefill) {
+    const { data: plan } = await supabase
+      .from("shop_plans").select("product_id, price, status").eq("id", order.plan_id!).maybeSingle();
+    if (!plan || plan.status !== "active" || order.status === "cancelled") {
+      return NextResponse.json({ error: "This refill link is no longer open. If your Gutguard Daily plan is active, a new link is emailed the next morning." }, { status: 409 });
+    }
+    refillPlan = plan;
+  }
+
   // Shipping is priced from the province code, so the address must be that real place.
-  const addressProblem = await verifyOrderAddress(order);
+  const addressProblem = isRefill ? "" : await verifyOrderAddress(order);
   if (addressProblem) {
     console.warn(`Order ${order.order_code} address rejected: ${addressProblem}`);
     return NextResponse.json(
@@ -130,8 +145,10 @@ export async function POST(request: Request) {
     );
   }
 
-  const shippingFee = expectedShippingFee(order.items, { provinceCode: order.province_code });
-  const amounts = verifyOrderAmounts(order, shippingFee, products, promos);
+  // A first plan order ships free; a plan mixed with other items is never payable.
+  const plan = planInOrder(order.items, products);
+  const shippingFee = plan === "mixed" ? null : plan ? 0 : expectedShippingFee(order.items, { provinceCode: order.province_code });
+  const amounts = refillPlan ? verifyRefillAmounts(order, refillPlan) : verifyOrderAmounts(order, shippingFee, products, promos);
   if (!amounts) {
     return NextResponse.json(
       { error: "Order totals could not be verified. Please rebuild your basket or contact support." },
@@ -139,7 +156,9 @@ export async function POST(request: Request) {
     );
   }
 
-  // The buyer must have proved their mobile number before we start a payment. Checked here,
+  // The buyer must have entered a checkout code before we start a payment. The code is texted to
+  // the order's mobile, or emailed to the order's address from the order page, so a verified row
+  // proves one of the two contacts, not always the mobile. Checked here,
   // after the recovery block above - a payment that was already taken must stay reconcilable -
   // and before the reservation below, so a blocked attempt leaves no CHECKOUT_CREATING behind.
   // Both this route and the retry button pass through here, which is why the gate is not in the
@@ -148,12 +167,15 @@ export async function POST(request: Request) {
   if (process.env.SMS_PROVIDER) {
     const { data: otp } = await supabase
       .from("shop_mobile_otps")
-      .select("mobile, verified_at")
+      .select("mobile, verified_at, expires_at")
       .eq("order_id", order.id)
       .maybeSingle();
     const sameNumber = otp?.mobile && phoneDigits(otp.mobile) === phoneDigits(order.mobile);
     if (!otp?.verified_at || !sameNumber) {
-      return NextResponse.json({ error: "Mobile not verified.", needsMobileVerification: true }, { status: 403 });
+      // A code sent at checkout is still usable: the order page asks for it instead of sending
+      // another, because a new code replaces the one already in the buyer's inbox.
+      const codePending = Boolean(otp && !otp.verified_at && new Date(otp.expires_at).getTime() > Date.now());
+      return NextResponse.json({ error: "Mobile not verified.", needsMobileVerification: true, codePending }, { status: 403 });
     }
   }
 

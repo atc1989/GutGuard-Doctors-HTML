@@ -2756,8 +2756,13 @@
 
 .shop-primary:disabled {
   background: var(--bone-soft);
-  color: var(--ink-4);
+  color: var(--ink-3);
   cursor: not-allowed;
+}
+
+/* The sub-line is bone-on-blue by default, which vanishes on the disabled bone background. */
+.shop-primary:disabled small {
+  color: var(--ink-3);
 }
 
 .shop-checkout-band {
@@ -3396,6 +3401,69 @@
 
 .shop-drawer .shop-success {
   min-height: 360px;
+}
+
+/* The page-size heading broke an order code over three lines in the narrow drawer. */
+.shop-drawer .shop-success h2 {
+  font-size: clamp(26px, 6.5vw, 32px);
+  line-height: 1.1;
+  text-wrap: balance;
+}
+
+/* Checkout code step: one clear task (type the code), resend choices below it, the way out last. */
+.shop-code-step {
+  gap: 10px;
+}
+
+.shop-code-step .shop-kicker {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.shop-code-step .shop-form {
+  width: min(100%, 340px);
+}
+
+.shop-code-step .shop-field input {
+  text-align: center;
+  font-size: 22px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.3em;
+}
+
+.shop-code-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.shop-code-actions .shop-secondary {
+  min-height: 44px;
+}
+
+.shop-secondary:disabled,
+.shop-secondary:disabled:hover {
+  border-color: var(--rule);
+  color: var(--ink-3);
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.shop-code-link {
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  color: var(--ink-3);
+  font-size: 13px;
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.shop-code-link:hover {
+  color: var(--blue);
 }
 
 .shop-checkout-band {
@@ -7775,3 +7843,14 @@
   background: #0866ff;
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
 }
+
+/* Gutguard Daily monthly plans in the shop (components/Shoplet.tsx). */
+.shop-plans{margin-top:44px}
+.shop-plans h2{margin-top:6px;color:var(--ink);font-family:var(--serif);font-size:clamp(28px,4vw,40px);font-weight:400;line-height:1.04}
+.shop-plan-cta{display:flex !important;align-items:center;gap:8px;color:var(--blue);font-size:13px;font-weight:900}
+.shop-plan-notice{margin:0 0 12px;color:var(--ink);font-size:13px;letter-spacing:0;text-transform:none}
+.shop-plan-consent{display:flex;align-items:flex-start;gap:10px;margin-top:14px;color:var(--ink);font-size:13px;font-weight:700;line-height:1.45;cursor:pointer}
+.shop-plan-consent input{flex:none;width:20px;height:20px;margin:1px 0 0;accent-color:var(--blue)}
+.shop-plans .shop-option:focus-visible,
+.shop-plan-remove:focus-visible,
+.shop-plan-consent input:focus-visible{outline:3px solid var(--gold);outline-offset:3px}
