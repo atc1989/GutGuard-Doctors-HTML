@@ -30,6 +30,7 @@ import {
 } from "@/lib/philippines-address";
 import { readReferralShopName, readReferralSlug } from "@/lib/referral";
 import { getOrderTotal, quoteShipping } from "@/lib/shipping";
+import { recipientProblem } from "@/lib/validation";
 
 // Bump this suffix whenever catalog prices change. A stored basket carries the price
 // it was added at, and the server re-derives prices at checkout - so a stale basket
@@ -133,6 +134,11 @@ export default function Shoplet() {
   const [compare, setCompare] = useState<"sheet" | "full" | null>(null);
   const [stage, setStage] = useState<Stage>("shop");
   const [form, setForm] = useState<FormState>(emptyForm);
+  // Paying for someone else: who the parcel is for. The address fields are then theirs, while
+  // the contact fields stay the payer's (the checkout code and the receipt go to the payer).
+  const [forOther, setForOther] = useState(false);
+  const [recipient, setRecipient] = useState({ name: "", mobile: "" });
+  const [recipientError, setRecipientError] = useState("");
   const [errors, setErrors] = useState<Partial<Record<keyof FormState, string>>>({});
   const [submitError, setSubmitError] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -237,7 +243,7 @@ export default function Shoplet() {
       ? "Add your name, email and 11-digit mobile number."
       : badFields.length
         ? "Add your delivery address."
-        : "");
+        : recipientError);
   // Undefined only when admin has hidden everything this page could sell - no buy button then.
   const selectedItem: Product | undefined = showPlans ? undefined : showTrials ? selectedTrial : selectedTier;
   const currentPrice = selectedItem ? priceOf(selectedItem) : null;
@@ -484,6 +490,12 @@ export default function Shoplet() {
       document.getElementById(`shop-${firstBad}`)?.focus();
       return;
     }
+    const giftProblem = forOther ? recipientProblem(recipient, form.mobile) : "";
+    setRecipientError(giftProblem);
+    if (giftProblem) {
+      document.getElementById("shop-recipient-name")?.focus();
+      return;
+    }
     if (shippingQuote.error) {
       setSubmitError(shippingQuote.error);
       return;
@@ -522,6 +534,7 @@ export default function Shoplet() {
         // Read at submit, not at mount, so a referral link opened in another tab mid-session
         // still counts. Attribution is frozen into the row before the Maya redirect.
         referralSlug: readReferralSlug(),
+        ...(forOther ? { recipient: { name: recipient.name.trim(), mobile: recipient.mobile } } : {}),
       });
       sendShopOrderEmail(order.id).catch((emailError) => {
         console.error("Shop order email failed", emailError);
@@ -1085,7 +1098,25 @@ export default function Shoplet() {
                   </button>
                 ) : (
                   <form className="shop-form" onSubmit={submitOrder} noValidate>
-                    <p className="shop-co-group">You</p>
+                    <p className="shop-co-group" id="shop-for-label">Who is it for?</p>
+                    <div className="shop-segment" role="group" aria-labelledby="shop-for-label">
+                      {[false, true].map((other) => (
+                        <button
+                          key={String(other)}
+                          type="button"
+                          aria-pressed={forOther === other}
+                          className={forOther === other ? "active" : ""}
+                          onClick={() => {
+                            setForOther(other);
+                            setRecipientError("");
+                          }}
+                        >
+                          {other ? "Someone else" : "Me"}
+                        </button>
+                      ))}
+                    </div>
+
+                    <p className="shop-co-group">{forOther ? "You (paying)" : "You"}</p>
                     <div className="shop-form-grid">
                       <Field id="mobile" label="Mobile number" type="tel" value={form.mobile} error={errors.mobile} onChange={setField} />
                       <div className="shop-co-two">
@@ -1095,7 +1126,40 @@ export default function Shoplet() {
                       <Field id="email" label="Email" type="email" value={form.email} error={errors.email} onChange={setField} />
                     </div>
 
-                    <p className="shop-co-group">Deliver to</p>
+                    {forOther ? (
+                      <>
+                        <p className="shop-co-group">Their details</p>
+                        <div className="shop-form-grid">
+                          <label className="shop-field" htmlFor="shop-recipient-name">
+                            <span>Their full name</span>
+                            <input
+                              id="shop-recipient-name"
+                              autoComplete="off"
+                              value={recipient.name}
+                              onChange={(event) => setRecipient((current) => ({ ...current, name: event.target.value }))}
+                            />
+                          </label>
+                          <label className="shop-field" htmlFor="shop-recipient-mobile">
+                            <span>Their mobile number</span>
+                            <input
+                              id="shop-recipient-mobile"
+                              type="tel"
+                              autoComplete="off"
+                              value={recipient.mobile}
+                              onChange={(event) => setRecipient((current) => ({ ...current, mobile: formatMobile(event.target.value) }))}
+                            />
+                            {recipientError ? <em>{recipientError}</em> : null}
+                          </label>
+                        </div>
+                        <p className="shop-note">
+                          We use this number for the delivery. Your receipt and checkout code still go to you.
+                        </p>
+                      </>
+                    ) : null}
+
+                    <p className="shop-co-group">
+                      {forOther && recipient.name.trim() ? `Deliver to ${recipient.name.trim().split(/\s+/)[0]}` : "Deliver to"}
+                    </p>
                     <div className="shop-form-grid">
                       <SelectField
                         id="province"

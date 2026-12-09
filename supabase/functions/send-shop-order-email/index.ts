@@ -31,6 +31,9 @@ type RequestPayload = {
 
 type ShopOrder = {
   id: string;
+  /** Paid for someone else: who the parcel is for. Absent in a schema without the recipient migration. */
+  recipient_name?: string | null;
+  recipient_mobile?: string | null;
   order_code: string;
   payment_method: string | null;
   payment_status: string;
@@ -256,7 +259,7 @@ function renderEmail(order: ShopOrder, kind: EmailKind, dbSchema: string, plan: 
             <p style="margin:0;text-align:right;">Shipping ${formatPeso(Number(order.shipping_fee ?? 0))}</p>
             <p style="margin:8px 0 0;text-align:right;font-family:Georgia,serif;font-size:24px;color:#141019;">Total ${formatPeso(Number(order.total_amount ?? order.subtotal ?? 0))}</p>
           </div>
-          <p style="margin:22px 0 0;color:#3A3A48;font-size:14px;line-height:1.55;"><strong>Delivery address:</strong><br>${escapeHtml(formatDeliveryAddress(order))}</p>
+          <p style="margin:22px 0 0;color:#3A3A48;font-size:14px;line-height:1.55;"><strong>Delivery address:</strong><br>${deliveryBlock(order)}</p>
           ${isPaid && plan ? planNote(order, plan, siteUrl) : ""}
           <p style="margin:26px 0 0;color:#6B6B7A;font-size:13px;line-height:1.5;">${
             isPaid
@@ -335,13 +338,21 @@ function renderPlanEmail(order: ShopOrder, kind: "renewal_link" | "renewal_due" 
       text(`<strong>${escapeHtml(item?.name ?? "Gutguard Daily")}</strong><br>${total}, delivery included.`) +
       text("Pay on Maya from your order page and we ship your refill. Nothing is charged automatically. Before the Maya payment opens you will be asked for a 6-digit checkout code, which your order page emails to you.") +
       button(orderUrl, "View refill and pay") +
-      `<p style="margin:22px 0 0;color:#3A3A48;font-size:14px;line-height:1.55;"><strong>This refill ships to:</strong><br>${escapeHtml(formatDeliveryAddress(order))}<br>If your address has changed, reply to this email before you pay.</p>` +
+      `<p style="margin:22px 0 0;color:#3A3A48;font-size:14px;line-height:1.55;"><strong>This refill ships to:</strong><br>${deliveryBlock(order)}<br>If your address has changed, reply to this email before you pay.</p>` +
       `<p style="margin:26px 0 0;color:#6B6B7A;font-size:13px;line-height:1.5;">If you do not pay, this refill is skipped: its link closes 7 days after the due date and your plan continues with the next refill. To stop the plan, <a href="${cancelUrl(plan, siteUrl)}" style="color:#0608A9;">cancel it here</a>.</p>`,
   );
 }
 
 function formatPeso(value: number) {
   return new Intl.NumberFormat("en-PH", { style: "currency", currency: "PHP", maximumFractionDigits: 0 }).format(value);
+}
+
+/** The address as HTML, under the recipient's name and number when the order was paid for someone else. */
+function deliveryBlock(order: ShopOrder) {
+  const who = order.recipient_name
+    ? `${escapeHtml(order.recipient_name)}${order.recipient_mobile ? ` · ${escapeHtml(order.recipient_mobile)}` : ""}<br>`
+    : "";
+  return who + escapeHtml(formatDeliveryAddress(order));
 }
 
 function formatDeliveryAddress(order: ShopOrder) {

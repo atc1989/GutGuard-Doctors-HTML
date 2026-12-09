@@ -116,6 +116,8 @@ function normalizeShopOrder(row: unknown): ShopOrder {
     last_name: typeof order.last_name === "string" ? order.last_name : null,
     email: String(order.email ?? ""),
     mobile: String(order.mobile ?? ""),
+    recipient_name: typeof order.recipient_name === "string" && order.recipient_name ? order.recipient_name : null,
+    recipient_mobile: typeof order.recipient_mobile === "string" && order.recipient_mobile ? order.recipient_mobile : null,
     address: String(order.address ?? ""),
     city: String(order.city ?? ""),
     province: String(order.province ?? ""),

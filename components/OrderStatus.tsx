@@ -287,7 +287,7 @@ export default function OrderStatus({ orderCode }: { orderCode: string }) {
           <div className="shop-order-address">
             <p className="shop-kicker">Delivering to</p>
             <p>
-              <strong>{order.first_name}</strong>
+              <strong>{order.recipient_first_name ?? order.first_name}</strong>
               <br />
               {formatDeliveryAddress(order)}
             </p>

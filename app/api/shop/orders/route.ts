@@ -3,6 +3,7 @@ import type { ShopOrderInput } from "@/lib/api";
 import { loadCatalog, planInOrder, PLAN_CONSENT_VERSION, priceOrderLines } from "@/lib/catalog";
 import { verifyOrderAddress } from "@/lib/order-address";
 import { estimateShippingWeight, quoteShipping } from "@/lib/shipping";
+import { normalizeMobile, recipientProblem } from "@/lib/validation";
 import { getSupabaseAdmin, isSupabaseAdminConfigured } from "@/lib/supabase-admin";
 
 export const runtime = "nodejs";
@@ -43,6 +44,12 @@ export async function POST(request: Request) {
   ].filter(Boolean);
   if (missing.length) {
     return NextResponse.json({ error: `Enter the ${missing.join(", ")}.` }, { status: 400 });
+  }
+  // Paying for someone else: their name and number, never the payer's own number.
+  const recipient = input.recipient ?? null;
+  if (recipient) {
+    const problem = recipientProblem(recipient, text(input.mobile));
+    if (problem) return NextResponse.json({ error: problem }, { status: 400 });
   }
 
   try {
@@ -131,15 +138,18 @@ export async function POST(request: Request) {
     const order = Array.isArray(data) ? data[0] : data;
     if (!order?.id) throw new Error("The order was not created.");
 
-    if (plan) {
-      const consent = await supabase
-        .from("shop_orders")
-        .update({ plan_consent_at: new Date().toISOString(), plan_consent_version: PLAN_CONSENT_VERSION })
-        .eq("id", order.id);
-      if (consent.error) {
-        // A plan order without its consent record must not be payable.
+    // create_shop_order has no parameters for these, so they are written right after it.
+    const extras = {
+      ...(plan ? { plan_consent_at: new Date().toISOString(), plan_consent_version: PLAN_CONSENT_VERSION } : {}),
+      ...(recipient ? { recipient_name: text(recipient.name), recipient_mobile: normalizeMobile(text(recipient.mobile)) } : {}),
+    };
+    if (Object.keys(extras).length) {
+      const saved = await supabase.from("shop_orders").update(extras).eq("id", order.id);
+      if (saved.error) {
+        // A plan order without its consent record, or a gift that would ship under the payer's
+        // name, must not be payable.
         await supabase.from("shop_orders").update({ status: "cancelled" }).eq("id", order.id);
-        throw consent.error;
+        throw saved.error;
       }
     }
 
