@@ -106,6 +106,10 @@ const emptyForm: FormState = {
   barangayCode: "",
 };
 
+/** Checkout fields in the order they appear, so a failed submit can focus the first bad one. */
+const FIELD_ORDER: Array<keyof FormState> = ["mobile", "firstName", "lastName", "email", "province", "city", "barangay", "address", "zip"];
+const CONTACT_FIELDS: Array<keyof FormState> = ["mobile", "firstName", "lastName", "email"];
+
 const peso = (value: number) =>
   new Intl.NumberFormat("en-PH", { style: "currency", currency: "PHP", maximumFractionDigits: 0 }).format(value);
 
@@ -225,6 +229,15 @@ export default function Shoplet() {
     };
   }, [menuOpen]);
   const totalAmount = getOrderTotal(subtotal, shippingQuote.fee);
+  const badFields = FIELD_ORDER.filter((key) => errors[key]);
+  const payHint =
+    submitError ||
+    shippingQuote.error ||
+    (badFields.some((key) => CONTACT_FIELDS.includes(key))
+      ? "Add your name, email and 11-digit mobile number."
+      : badFields.length
+        ? "Add your delivery address."
+        : "");
   // Undefined only when admin has hidden everything this page could sell - no buy button then.
   const selectedItem: Product | undefined = showPlans ? undefined : showTrials ? selectedTrial : selectedTier;
   const currentPrice = selectedItem ? priceOf(selectedItem) : null;
@@ -466,7 +479,11 @@ export default function Shoplet() {
 
     const nextErrors = validateForm(form);
     setErrors(nextErrors);
-    if (Object.keys(nextErrors).length > 0) return;
+    const firstBad = FIELD_ORDER.find((key) => nextErrors[key]);
+    if (firstBad) {
+      document.getElementById(`shop-${firstBad}`)?.focus();
+      return;
+    }
     if (shippingQuote.error) {
       setSubmitError(shippingQuote.error);
       return;
@@ -1043,6 +1060,7 @@ export default function Shoplet() {
                     {basketNotice}
                   </p>
                 ) : null}
+                {checkoutOpen ? <p className="shop-co-group">Your order</p> : null}
                 <CartLines
                   basket={basket}
                   subtotal={subtotal}
@@ -1050,6 +1068,7 @@ export default function Shoplet() {
                   total={totalAmount}
                   onQty={setLineQty}
                   plan={planBasket}
+                  totals={!checkoutOpen}
                 />
                 {!checkoutOpen ? (
                   <button
@@ -1065,44 +1084,51 @@ export default function Shoplet() {
                     <ArrowRightIcon />
                   </button>
                 ) : (
-                  <form className="shop-form" onSubmit={submitOrder}>
+                  <form className="shop-form" onSubmit={submitOrder} noValidate>
+                    <p className="shop-co-group">You</p>
                     <div className="shop-form-grid">
+                      <Field id="mobile" label="Mobile number" type="tel" value={form.mobile} error={errors.mobile} onChange={setField} />
+                      <div className="shop-co-two">
+                        <Field id="firstName" label="First name" value={form.firstName} error={errors.firstName} onChange={setField} />
+                        <Field id="lastName" label="Last name" value={form.lastName} error={errors.lastName} onChange={setField} />
+                      </div>
                       <Field id="email" label="Email" type="email" value={form.email} error={errors.email} onChange={setField} />
-                      <Field id="mobile" label="Mobile" type="tel" value={form.mobile} error={errors.mobile} onChange={setField} />
-                      <Field id="firstName" label="First name" value={form.firstName} error={errors.firstName} onChange={setField} />
-                      <Field id="lastName" label="Last name" value={form.lastName} error={errors.lastName} onChange={setField} />
-                      <Field id="address" label="Street address" value={form.address} error={errors.address} onChange={setField} wide />
+                    </div>
+
+                    <p className="shop-co-group">Deliver to</p>
+                    <div className="shop-form-grid">
                       <SelectField
-                            id="province"
-                            label="Capital or Province"
-                            value={form.provinceCode}
-                            error={errors.province}
-                            disabled={isLoadingProvinces}
-                            placeholder={isLoadingProvinces ? "Loading provinces" : "Select province"}
-                            options={provinces.map((item) => ({ label: item.name, value: item.code }))}
-                            onChange={chooseProvince}
-                          />
-                          <SelectField
-                            id="city"
-                            label="City / Municipality"
-                            value={form.cityMunicipalityCode}
-                            error={errors.city}
-                            disabled={!form.provinceCode || isLoadingLocalities}
-                            placeholder={isLoadingLocalities ? "Loading cities" : "Select city or municipality"}
-                            options={localities.map((item) => ({ label: item.name, value: item.code }))}
-                            onChange={chooseLocality}
-                          />
-                          <SelectField
-                            id="barangay"
-                            label="Barangay"
-                            value={form.barangayCode}
-                            error={errors.barangay}
-                            disabled={!form.cityMunicipalityCode || isLoadingBarangays}
-                            placeholder={isLoadingBarangays ? "Loading barangays" : "Select barangay"}
-                            options={barangays.map((item) => ({ label: item.name, value: item.code }))}
-                            onChange={chooseBarangay}
-                          />
-                      <Field id="zip" label="ZIP" value={form.zip} error={errors.zip} onChange={setField} />
+                        id="province"
+                        label="Capital or Province"
+                        value={form.provinceCode}
+                        error={errors.province}
+                        disabled={isLoadingProvinces}
+                        placeholder={isLoadingProvinces ? "Loading provinces" : "Select province"}
+                        options={provinces.map((item) => ({ label: item.name, value: item.code }))}
+                        onChange={chooseProvince}
+                      />
+                      <SelectField
+                        id="city"
+                        label="City / Municipality"
+                        value={form.cityMunicipalityCode}
+                        error={errors.city}
+                        disabled={!form.provinceCode || isLoadingLocalities}
+                        placeholder={isLoadingLocalities ? "Loading cities" : "Select city or municipality"}
+                        options={localities.map((item) => ({ label: item.name, value: item.code }))}
+                        onChange={chooseLocality}
+                      />
+                      <SelectField
+                        id="barangay"
+                        label="Barangay"
+                        value={form.barangayCode}
+                        error={errors.barangay}
+                        disabled={!form.cityMunicipalityCode || isLoadingBarangays}
+                        placeholder={isLoadingBarangays ? "Loading barangays" : "Select barangay"}
+                        options={barangays.map((item) => ({ label: item.name, value: item.code }))}
+                        onChange={chooseBarangay}
+                      />
+                      <Field id="address" label="House no. and street" value={form.address} error={errors.address} onChange={setField} wide />
+                      <Field id="zip" label="ZIP code" value={form.zip} error={errors.zip} onChange={setField} />
                     </div>
                     <div className="shop-address-tools">
                       <span>
@@ -1115,27 +1141,27 @@ export default function Shoplet() {
                         </button>
                       ) : null}
                     </div>
-                    <div className="shop-shipping-summary">
-                      <span>
-                        <small>Subtotal</small>
-                        <strong>{peso(subtotal)}</strong>
-                      </span>
-                      <span>
-                        <small>Shipping {shippingQuote.label && !planBasket ? `(${shippingQuote.label})` : ""}</small>
-                        <strong>{planBasket ? "Free" : shippingQuote.fee ? peso(shippingQuote.fee) : "Select province"}</strong>
-                      </span>
-                      <span>
-                        <small>Estimated weight</small>
-                        <strong>{shippingQuote.weightGrams}g</strong>
-                      </span>
-                      <span>
-                        <small>Total</small>
-                        <strong>{peso(totalAmount)}</strong>
-                      </span>
+
+                    <p className="shop-co-group">Pay with</p>
+                    <div className="shop-pay-method">
+                      <strong>Maya</strong>
+                      <small>Credit or debit card, Maya wallet, QRPh or online banking, on Maya&apos;s secure page</small>
                     </div>
-                    <div className="shop-payment-note">
-                      Pay securely on Maya with a credit or debit card, your Maya wallet, QRPh, or online banking. Your
-                      order is saved first, so you can always come back and finish payment later.
+                    <p className="shop-note">Your order is saved first, so you can always come back and finish payment later.</p>
+
+                    <div className="shop-co-totals">
+                      <div className="shop-total">
+                        <span>Items</span>
+                        <strong>{peso(subtotal)}</strong>
+                      </div>
+                      <div className="shop-total">
+                        <span>Shipping{shippingQuote.label && !planBasket ? ` (${shippingQuote.label})` : ""}</span>
+                        <strong>{planBasket ? "Free" : shippingQuote.fee ? peso(shippingQuote.fee) : "Select province"}</strong>
+                      </div>
+                      <div className="shop-total grand">
+                        <span>Total today</span>
+                        <strong>{peso(totalAmount)}</strong>
+                      </div>
                     </div>
                     {planBasket ? (
                       <>
@@ -1154,19 +1180,26 @@ export default function Shoplet() {
                         </label>
                       </>
                     ) : null}
-                    {shippingQuote.error ? <div className="shop-error">{shippingQuote.error}</div> : null}
-                    {submitError ? <div className="shop-error" role="alert">{submitError}</div> : null}
-                    <button type="submit" className="shop-primary" disabled={submitting || (planBasket && !planConsent)}>
-                      <span>
-                        {stage === "saving" ? "Saving your order" : `Pay ${peso(totalAmount)} with Maya`}
-                        <small>
-                          {planBasket && !planConsent
-                            ? "Tick the box above to continue."
-                            : "You will receive an order email and a link to track it."}
-                        </small>
-                      </span>
-                      <ArrowRightIcon />
-                    </button>
+
+                    {/* Stays in view while the form scrolls, with the one thing stopping the payment under it. */}
+                    <div className="shop-pay-bar">
+                      <button type="submit" className="shop-primary" disabled={submitting || (planBasket && !planConsent)}>
+                        <span>
+                          {stage === "saving" ? "Saving your order" : `Pay ${peso(totalAmount)} with Maya`}
+                          <small>
+                            {planBasket && !planConsent
+                              ? "Tick the box above to continue."
+                              : "You will receive an order email and a link to track it."}
+                          </small>
+                        </span>
+                        <ArrowRightIcon />
+                      </button>
+                      {payHint ? <div className="shop-error" role="alert">{payHint}</div> : null}
+                      <p className="shop-co-trust">
+                        <span><CheckIcon />FDA-registered</span>
+                        <span><CheckIcon />Secure payment by Maya</span>
+                      </p>
+                    </div>
                   </form>
                 )}
               </>
@@ -1238,6 +1271,7 @@ function CartLines({
   total,
   onQty,
   plan = false,
+  totals = true,
 }: {
   basket: ShopOrderItem[];
   subtotal: number;
@@ -1246,6 +1280,8 @@ function CartLines({
   onQty: (id: string, qty: number) => void;
   /** A Gutguard Daily basket: one line, no quantity control, free delivery. */
   plan?: boolean;
+  /** Off in the checkout form, which shows its own totals after the address. */
+  totals?: boolean;
 }) {
   if (basket.length === 0) return <p className="shop-empty">Your basket is empty. Add a trial or protocol first.</p>;
 
@@ -1277,18 +1313,22 @@ function CartLines({
           <b>{peso(item.price * item.qty)}</b>
         </article>
       ))}
-      <div className="shop-total">
-        <span>Subtotal</span>
-        <strong>{peso(subtotal)}</strong>
-      </div>
-      <div className="shop-total">
-        <span>Shipping</span>
-        <strong>{plan ? "Free" : shippingFee ? peso(shippingFee) : "Select address"}</strong>
-      </div>
-      <div className="shop-total grand">
-        <span>Total</span>
-        <strong>{peso(total)}</strong>
-      </div>
+      {totals ? (
+        <>
+          <div className="shop-total">
+            <span>Subtotal</span>
+            <strong>{peso(subtotal)}</strong>
+          </div>
+          <div className="shop-total">
+            <span>Shipping</span>
+            <strong>{plan ? "Free" : shippingFee ? peso(shippingFee) : "Select address"}</strong>
+          </div>
+          <div className="shop-total grand">
+            <span>Total</span>
+            <strong>{peso(total)}</strong>
+          </div>
+        </>
+      ) : null}
     </div>
   );
 }
