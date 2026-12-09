@@ -73,7 +73,7 @@ const FACTS = {
 
 const SCIENCE_URL = "https://gutguard.ph/#/science";
 
-type Mode = "trial" | "protocol";
+type Mode = "trial" | "protocol" | "plan";
 type Stage = "shop" | "saving" | "verify" | "redirecting" | "payment-blocked";
 type InfoModal = "inside" | "trust" | null;
 type FormState = {
@@ -113,6 +113,7 @@ export default function Shoplet() {
   const [mode, setMode] = useState<Mode>("trial");
   const [trialId, setTrialId] = useState("");
   const [tierId, setTierId] = useState("peak");
+  const [planId, setPlanId] = useState("");
   const [basket, setBasket] = useState<ShopOrderItem[]>([]);
   // Which plan line the buyer ticked the consent box for ("" = not ticked), and a plain-words
   // note shown in the basket when choosing something replaced what was there.
@@ -159,19 +160,28 @@ export default function Shoplet() {
   const priceOf = (product: Product) => promoPrice(product.id, product.price, catalog?.promos ?? [], new Date());
   const trials = shopProducts(products, "trial");
   const tiers = shopProducts(products, "protocol");
+  // Gutguard Daily monthly plans: never on a trial-only link. A plan is ordered on its own
+  // (one line, quantity 1) with free delivery, and the server refuses anything else.
+  const plans = trialOnly ? [] : shopProducts(products, "plan");
   // No Full Protocol tab on a trial-only link, or when every protocol product is hidden;
-  // no Try First tab when every trial is hidden. Either can be switched off in admin.
+  // no Try First tab when every trial is hidden; no Subscribe tab without plans. Each can be
+  // switched off in admin. A tab that is off falls back to the first one that is on.
   const protocolOff = trialOnly || tiers.length === 0;
   const trialsOff = trials.length === 0;
-  const showTrials = protocolOff || (mode === "trial" && !trialsOff);
+  const tabs: Mode[] = [
+    ...(trialsOff ? [] : ["trial" as const]),
+    ...(protocolOff ? [] : ["protocol" as const]),
+    ...(plans.length ? ["plan" as const] : []),
+  ];
+  const view: Mode = tabs.includes(mode) ? mode : tabs[0] ?? "trial";
+  const showTrials = view === "trial";
+  const showPlans = view === "plan";
 
   const selectedTrial = trials.find((item) => item.id === trialId) ?? trials[0];
   const selectedTier = tiers.find((item) => item.id === tierId) ?? tiers[tiers.length - 1];
   const basketCount = basket.reduce((sum, item) => sum + item.qty, 0);
   const subtotal = basket.reduce((sum, item) => sum + item.price * item.qty, 0);
-  // Gutguard Daily monthly plans: never on a trial-only link. A plan is ordered on its own
-  // (one line, quantity 1) with free delivery, and the server refuses anything else.
-  const plans = trialOnly ? [] : shopProducts(products, "plan");
+  const selectedPlan = plans.find((item) => item.id === planId) ?? plans[0];
   const isPlan = (id: string) => products.find((product) => product.id === id)?.kind === "plan";
   const planBasket = basket.some((item) => isPlan(item.id));
   // The tick is stored against the exact plan line, so any basket change unticks it.
@@ -216,7 +226,7 @@ export default function Shoplet() {
   }, [menuOpen]);
   const totalAmount = getOrderTotal(subtotal, shippingQuote.fee);
   // Undefined only when admin has hidden everything this page could sell - no buy button then.
-  const selectedItem: Product | undefined = showTrials ? selectedTrial : selectedTier;
+  const selectedItem: Product | undefined = showPlans ? undefined : showTrials ? selectedTrial : selectedTier;
   const currentPrice = selectedItem ? priceOf(selectedItem) : null;
   // Live per-capsule range of the packages, for the Compare table ("₱90–₱130").
   const tierRates = tiers.map((tier) => promoPerCap(tier, priceOf(tier)));
@@ -726,19 +736,68 @@ export default function Shoplet() {
           {/* Wait for the real catalog: the built-in fallback prices would flash for a moment. */}
           {catalog ? (
           <div className="shop-card" aria-label="Product options">
-            {protocolOff || trialsOff ? null : (
+            {tabs.length < 2 ? null : (
               <div className="shop-segment">
-                <button type="button" className={showTrials ? "active" : ""} onClick={() => setMode("trial")}>
-                  Try first
-                </button>
-                <button type="button" className={showTrials ? "shop-segment-pick" : "active shop-segment-pick"} onClick={() => setMode("protocol")}>
-                  Full protocol
-                  <span className="shop-segment-badge">Recommended</span>
-                </button>
+                {tabs.map((tab) => (
+                  <button
+                    key={tab}
+                    type="button"
+                    aria-pressed={view === tab}
+                    className={`${view === tab ? "active" : ""}${tab === "protocol" ? " shop-segment-pick" : ""}`}
+                    onClick={() => setMode(tab)}
+                  >
+                    {tab === "trial" ? "Try first" : tab === "protocol" ? "Full protocol" : "Subscribe"}
+                    {tab === "protocol" ? <span className="shop-segment-badge">Recommended</span> : null}
+                  </button>
+                ))}
               </div>
             )}
 
-            {showTrials ? (
+            {showPlans && selectedPlan ? (
+              <>
+                {/* Gutguard Daily: no saved card and no automatic charge in this release - a payment
+                    link is emailed before each refill - so the copy must never imply otherwise. */}
+                <p className="shop-options-label">
+                  <span>Gutguard Daily · monthly</span>
+                </p>
+                <div className="shop-options shop-plan-goals" role="radiogroup" aria-label="Gutguard Daily goals">
+                  {plans.map((plan) => (
+                    <button
+                      key={plan.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={plan === selectedPlan}
+                      className={`shop-option${plan === selectedPlan ? " active" : ""}`}
+                      onClick={() => setPlanId(plan.id)}
+                    >
+                      <strong>{plan.name}</strong>
+                      {plan.dosage ? <small>{plan.dosage}</small> : null}
+                      <small>{plan.caps} capsules</small>
+                    </button>
+                  ))}
+                </div>
+                <div className="shop-plan-facts">
+                  {["Delivered every 30 days", "Free delivery", "Cancel anytime"].map((line) => (
+                    <span className="shop-tier-li" key={line}>
+                      <CheckIcon />
+                      {line}
+                    </span>
+                  ))}
+                </div>
+                <p className="shop-note">
+                  We email you a payment link before each refill, and nothing is charged until you pay it.
+                </p>
+                <button type="button" className="shop-primary" onClick={() => choosePlan(selectedPlan)}>
+                  <span>
+                    {`Subscribe to ${selectedPlan.name}`}
+                    <small>
+                      <strong>{peso(priceOf(selectedPlan).price)}</strong> every 30 days
+                    </small>
+                  </span>
+                  <ArrowRightIcon />
+                </button>
+              </>
+            ) : showTrials ? (
               <>
                 <p className="shop-options-label">
                   <span>Start here · low risk</span>
@@ -853,7 +912,7 @@ export default function Shoplet() {
               <ArrowRightIcon />
             </button>
             ) : null}
-            {showTrials ? null : (
+            {view !== "protocol" ? null : (
               <>
                 <p className="shop-note shop-tier-proof">FDA-registered · Made in an ISO-certified facility</p>
                 <button type="button" className="shop-facts-link shop-compare-link" onClick={() => setCompare("sheet")}>
@@ -868,61 +927,6 @@ export default function Shoplet() {
               <p className="shop-note">Loading prices…</p>
             </div>
           )}
-
-          {/* Gutguard Daily: monthly plans. No saved card and no automatic charge in this release -
-              a payment link is emailed before each refill - so the copy must never imply otherwise. */}
-          {catalog && plans.length ? (
-            <section className="shop-plans" aria-labelledby="shop-plans-title">
-              <p className="shop-kicker">Monthly plan</p>
-              <h2 id="shop-plans-title">Gutguard Daily</h2>
-              <p className="shop-note">
-                Pick a daily goal and we deliver your capsules every 30 days. We email you a payment link before each
-                refill, and nothing is charged until you pay it.
-              </p>
-              <div className="shop-card shop-options">
-                {plans.map((plan) => {
-                  const chosen = planBasket && basket[0].id === plan.id;
-                  return (
-                    <button
-                      key={plan.id}
-                      type="button"
-                      className={`shop-option shop-tier${chosen ? " active" : ""}`}
-                      aria-pressed={chosen}
-                      onClick={() => choosePlan(plan)}
-                    >
-                      <span className="shop-tier-row">
-                        <span>
-                          <strong>{plan.name}</strong>
-                          <small className="shop-tier-size">{plan.caps} capsules per 30 days</small>
-                          {plan.dosage ? <small>{plan.dosage}</small> : null}
-                        </span>
-                        <span className="shop-price">
-                          <b className="shop-tier-rate">
-                            {peso(priceOf(plan).price)}
-                            <i> per 30 days</i>
-                          </b>
-                        </span>
-                      </span>
-                      <span className="shop-tier-more">
-                        <span className="shop-tier-incl">
-                          {["Delivered every 30 days", "Free delivery", "Cancel anytime"].map((line) => (
-                            <span className="shop-tier-li" key={line}>
-                              <CheckIcon />
-                              {line}
-                            </span>
-                          ))}
-                        </span>
-                        <span className="shop-plan-cta">
-                          {chosen ? "In your basket" : "Choose this plan"}
-                          <ArrowRightIcon />
-                        </span>
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </section>
-          ) : null}
 
           {/* Same line as the join form: who this sale is credited to, plus the code's public label. */}
           {referrer?.code ? (
