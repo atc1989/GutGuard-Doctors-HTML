@@ -1,52 +1,15 @@
 import { NextResponse } from "next/server";
-import { loadCatalog, planInOrder, verifyOrderAmounts, verifyRefillAmounts } from "@/lib/catalog";
 import { createMayaCheckout, isMayaConfigured, toMayaAmount } from "@/lib/maya";
-import { verifyOrderAddress } from "@/lib/order-address";
-import { expectedShippingFee } from "@/lib/shipping";
 import { getSupabaseAdmin, isSupabaseAdminConfigured } from "@/lib/supabase-admin";
-import type { ShopOrderItem } from "@/lib/api";
 import { applyPaymentToOrder } from "@/lib/maya-orders";
+import {
+  checkoutCodeProblem, mayaBuyer, mayaItems, mayaRedirects, orderPageUrl, PAYABLE_ORDER_COLUMNS, priceOrder, shopOrigin,
+  type PayableOrder as OrderRow,
+} from "@/lib/maya-payable";
 import { canReplaceCheckout, mayaStatus, retrieveOrderPayment } from "@/lib/maya-recovery";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-
-type OrderRow = {
-  id: string;
-  order_code: string;
-  status: string;
-  payment_status: string;
-  payment_method: string;
-  customer_name: string;
-  first_name: string | null;
-  last_name: string | null;
-  email: string;
-  mobile: string;
-  recipient_name: string | null;
-  recipient_mobile: string | null;
-  address: string;
-  city: string;
-  province: string;
-  province_code: string | null;
-  city_municipality_code: string | null;
-  barangay: string | null;
-  barangay_code: string | null;
-  zip: string;
-  shipping_fee: number | string;
-  subtotal: number | string;
-  total_amount: number | string;
-  items: ShopOrderItem[];
-  payment_attempts: number | null;
-  maya_checkout_id: string | null;
-  maya_checkout_url: string | null;
-  maya_request_reference: string | null;
-  maya_payment_id: string | null;
-  maya_payment_status: string | null;
-  paid_at: string | null;
-  created_at: string;
-  plan_id: string | null;
-  renewal_due: string | null;
-};
 
 export async function POST(request: Request) {
   if (!isMayaConfigured || !isSupabaseAdminConfigured) {
@@ -65,16 +28,15 @@ export async function POST(request: Request) {
   const supabase = getSupabaseAdmin();
   const { data, error } = await supabase
     .from("shop_orders")
-    .select(
-      "id, order_code, status, payment_status, payment_method, customer_name, first_name, last_name, email, mobile, recipient_name, recipient_mobile, address, city, province, province_code, city_municipality_code, barangay, barangay_code, zip, shipping_fee, subtotal, total_amount, items, payment_attempts, created_at, maya_checkout_id, maya_checkout_url, maya_request_reference, maya_payment_id, maya_payment_status, paid_at, plan_id, renewal_due",
-    )
+    .select(PAYABLE_ORDER_COLUMNS)
     .eq("id", orderId)
     .single();
 
   if (error || !data) return NextResponse.json({ error: "Order not found." }, { status: 404 });
 
   const order = data as OrderRow;
-  const orderUrl = `${getSiteUrl(request)}/shop/order/${encodeURIComponent(order.order_code)}`;
+  const origin = shopOrigin(request);
+  const orderUrl = orderPageUrl(origin, order.order_code);
 
   // Already settled - send them to the receipt instead of charging twice.
   if (order.payment_status === "paid") {
@@ -121,64 +83,17 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Your payment is being reviewed. Please contact support before paying again." }, { status: 409 });
   }
 
-  // Same reads and fallbacks as the shop, so both agree on every price.
-  const { products, promos } = await loadCatalog(supabase);
+  const priced = await priceOrder(supabase, order);
+  if ("error" in priced) return NextResponse.json({ error: priced.error }, { status: priced.status });
+  const { amounts } = priced;
 
-  // A Gutguard Daily refill (made by the daily job) is priced from its plan: the price agreed at
-  // sign-up and free delivery. Nothing is priced from its address, which staff may have edited.
-  const isRefill = Boolean(order.plan_id && order.renewal_due);
-  let refillPlan: { product_id: string; price: number; status: string } | null = null;
-  if (isRefill) {
-    const { data: plan } = await supabase
-      .from("shop_plans").select("product_id, price, status").eq("id", order.plan_id!).maybeSingle();
-    if (!plan || plan.status !== "active" || order.status === "cancelled") {
-      return NextResponse.json({ error: "This refill link is no longer open. If your Gutguard Daily plan is active, a new link is emailed the next morning." }, { status: 409 });
-    }
-    refillPlan = plan;
-  }
-
-  // Shipping is priced from the province code, so the address must be that real place.
-  const addressProblem = isRefill ? "" : await verifyOrderAddress(order);
-  if (addressProblem) {
-    console.warn(`Order ${order.order_code} address rejected: ${addressProblem}`);
-    return NextResponse.json(
-      { error: "Your delivery address could not be verified. Please re-enter it and place the order again." },
-      { status: 409 },
-    );
-  }
-
-  // A first plan order ships free; a plan mixed with other items is never payable.
-  const plan = planInOrder(order.items, products);
-  const shippingFee = plan === "mixed" ? null : plan ? 0 : expectedShippingFee(order.items, { provinceCode: order.province_code });
-  const amounts = refillPlan ? verifyRefillAmounts(order, refillPlan) : verifyOrderAmounts(order, shippingFee, products, promos);
-  if (!amounts) {
-    return NextResponse.json(
-      { error: "Order totals could not be verified. Please rebuild your basket or contact support." },
-      { status: 409 },
-    );
-  }
-
-  // The buyer must have entered a checkout code before we start a payment. The code is texted to
-  // the order's mobile, or emailed to the order's address from the order page, so a verified row
-  // proves one of the two contacts, not always the mobile. Checked here,
-  // after the recovery block above - a payment that was already taken must stay reconcilable -
-  // and before the reservation below, so a blocked attempt leaves no CHECKOUT_CREATING behind.
-  // Both this route and the retry button pass through here, which is why the gate is not in the
-  // cart form. With no SMS provider configured nothing can send a code, so the gate stands down
-  // and checkout behaves exactly as it did before.
-  if (process.env.SMS_PROVIDER) {
-    const { data: otp } = await supabase
-      .from("shop_mobile_otps")
-      .select("mobile, verified_at, expires_at")
-      .eq("order_id", order.id)
-      .maybeSingle();
-    const sameNumber = otp?.mobile && phoneDigits(otp.mobile) === phoneDigits(order.mobile);
-    if (!otp?.verified_at || !sameNumber) {
-      // A code sent at checkout is still usable: the order page asks for it instead of sending
-      // another, because a new code replaces the one already in the buyer's inbox.
-      const codePending = Boolean(otp && !otp.verified_at && new Date(otp.expires_at).getTime() > Date.now());
-      return NextResponse.json({ error: "Mobile not verified.", needsMobileVerification: true, codePending }, { status: 403 });
-    }
+  // The checkout-code gate. Checked here, after the recovery block above - a payment that was
+  // already taken must stay reconcilable - and before the reservation below, so a blocked attempt
+  // leaves no CHECKOUT_CREATING behind. Both this route and the retry button pass through here,
+  // which is why the gate is not in the cart form.
+  const gate = await checkoutCodeProblem(supabase, order);
+  if (gate) {
+    return NextResponse.json({ error: "Mobile not verified.", needsMobileVerification: true, codePending: gate.codePending }, { status: 403 });
   }
 
   // Maya wants a unique reference per transaction, so retries get a suffix while
@@ -214,35 +129,9 @@ export async function POST(request: Request) {
           shippingFee: toMayaAmount(amounts.shippingFee),
         },
       },
-      // This merchant runs Checkout with Kount, so the Kount Buyer spec applies:
-      // firstName, lastName, contact, billingAddress and shippingAddress are all required,
-      // and each address needs countryCode. Only one address is collected at checkout,
-      // so billing mirrors shipping.
-      buyer: {
-        ...buyerName(order),
-        contact: { phone: order.mobile, email: order.email },
-        billingAddress: buildAddress(order),
-        // Paid for someone else: the parcel is theirs, the bill and the receipt email stay the payer's.
-        shippingAddress: {
-          ...buildAddress(order),
-          ...(order.recipient_name ? splitName(order.recipient_name) : buyerName(order)),
-          phone: order.recipient_mobile || order.mobile,
-          email: order.email,
-          shippingType: "ST",
-        },
-      },
-      items: order.items.map((item) => ({
-        name: item.name,
-        code: item.id,
-        quantity: String(item.qty),
-        amount: { value: toMayaAmount(item.price), currency: "PHP" },
-        totalAmount: { value: toMayaAmount(item.price * item.qty), currency: "PHP" },
-      })),
-      redirectUrl: {
-        success: `${orderUrl}?p=success`,
-        failure: `${orderUrl}?p=failure`,
-        cancel: `${orderUrl}?p=cancel`,
-      },
+      buyer: mayaBuyer(order),
+      items: mayaItems(order),
+      redirectUrl: mayaRedirects(origin, order.order_code),
       requestReferenceNumber,
       metadata: {},
     });
@@ -270,53 +159,4 @@ export async function POST(request: Request) {
     const message = caught instanceof Error ? caught.message : "Maya checkout could not be started.";
     return NextResponse.json({ error: message }, { status: 502 });
   }
-}
-
-function buildAddress(order: OrderRow) {
-  return {
-    line1: order.address,
-    city: order.city,
-    state: order.province,
-    zipCode: order.zip,
-    countryCode: "PH",
-  };
-}
-
-/**
- * Kount requires both names. New orders store them separately because splitting a single
- * field guesses wrong on compound surnames ("Juan dela Cruz" -> "Juan dela" / "Cruz").
- * The split is kept only as a fallback for rows created before those columns existed.
- */
-function buyerName(order: OrderRow) {
-  const first = (order.first_name ?? "").trim();
-  const last = (order.last_name ?? "").trim();
-  if (first && last) return { firstName: first, lastName: last };
-
-  return splitName(order.customer_name ?? "");
-}
-
-/** Maya wants both names: the last word is the surname, everything before it the first name. */
-function splitName(fullName: string) {
-  const parts = fullName.trim().split(/\s+/).filter(Boolean);
-  if (parts.length === 0) return { firstName: "Customer", lastName: "Customer" };
-  if (parts.length === 1) return { firstName: parts[0], lastName: parts[0] };
-  return { firstName: parts.slice(0, -1).join(" "), lastName: parts[parts.length - 1] };
-}
-
-/**
- * The shop's own origin - NOT NEXT_PUBLIC_SITE_URL, which points at the partner/doctors
- * host that QR codes are generated against. Maya has to redirect a paying customer back
- * to the shop, so these must stay separate once the two live on different subdomains.
- * Falling back to the request origin keeps this correct even if the var is unset.
- */
-function getSiteUrl(request: Request) {
-  const configured = process.env.NEXT_PUBLIC_SHOP_URL;
-  if (configured) return configured.replace(/\/$/, "");
-  return new URL(request.url).origin;
-}
-
-/** `09XXXXXXXXX` from whatever shape the number is stored in, so the gate compares like with like. */
-function phoneDigits(value: string | null | undefined) {
-  const digits = (value ?? "").replace(/\D/g, "");
-  return digits.startsWith("63") ? `0${digits.slice(2)}` : digits;
 }
