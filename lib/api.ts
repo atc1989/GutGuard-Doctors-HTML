@@ -184,6 +184,8 @@ export type ShopOrderInput = {
   subtotal: number;
   paymentMethod: string;
   referralSlug: string;
+  /** The buyer ticked the Gutguard Daily consent box. Required when the basket is a plan. */
+  planConsent?: boolean;
 };
 
 export type PublicShopOrder = {
@@ -250,6 +252,9 @@ export type ShopOrder = {
   /** "store" = added by an admin (Add order); "online" = shop checkout. */
   sales_channel: "online" | "store";
   fulfillment: OrderFulfillment;
+  /** Gutguard Daily: the plan this order belongs to. A refill also has renewal_due (YYYY-MM-DD). */
+  plan_id: string | null;
+  renewal_due: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -1805,6 +1810,8 @@ function normalizeShopOrder(row: unknown): ShopOrder {
     admin_notes: typeof order.admin_notes === "string" ? order.admin_notes : null,
     sales_channel: order.sales_channel === "store" ? "store" : "online",
     fulfillment: cleanFulfillment(order),
+    plan_id: typeof order.plan_id === "string" ? order.plan_id : null,
+    renewal_due: typeof order.renewal_due === "string" ? order.renewal_due : null,
     created_at: String(order.created_at ?? ""),
     updated_at: String(order.updated_at ?? ""),
   };

@@ -7843,3 +7843,14 @@
   background: #0866ff;
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
 }
+
+/* Gutguard Daily monthly plans in the shop (components/Shoplet.tsx). */
+.shop-plans{margin-top:44px}
+.shop-plans h2{margin-top:6px;color:var(--ink);font-family:var(--serif);font-size:clamp(28px,4vw,40px);font-weight:400;line-height:1.04}
+.shop-plan-cta{display:flex !important;align-items:center;gap:8px;color:var(--blue);font-size:13px;font-weight:900}
+.shop-plan-notice{margin:0 0 12px;color:var(--ink);font-size:13px;letter-spacing:0;text-transform:none}
+.shop-plan-consent{display:flex;align-items:flex-start;gap:10px;margin-top:14px;color:var(--ink);font-size:13px;font-weight:700;line-height:1.45;cursor:pointer}
+.shop-plan-consent input{flex:none;width:20px;height:20px;margin:1px 0 0;accent-color:var(--blue)}
+.shop-plans .shop-option:focus-visible,
+.shop-plan-remove:focus-visible,
+.shop-plan-consent input:focus-visible{outline:3px solid var(--gold);outline-offset:3px}

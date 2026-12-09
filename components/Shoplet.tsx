@@ -11,6 +11,8 @@ import { createShopOrder, getPartnerInvitation, loadShopCatalog, sendCheckoutCod
 import {
   DEFAULT_PRODUCTS,
   formatPromoDay,
+  orderLineName,
+  PLAN_CONSENT_TEXT,
   promoPerCap,
   promoPrice,
   shopProducts,
@@ -112,6 +114,10 @@ export default function Shoplet() {
   const [trialId, setTrialId] = useState("");
   const [tierId, setTierId] = useState("peak");
   const [basket, setBasket] = useState<ShopOrderItem[]>([]);
+  // Which plan line the buyer ticked the consent box for ("" = not ticked), and a plain-words
+  // note shown in the basket when choosing something replaced what was there.
+  const [consentFor, setConsentFor] = useState("");
+  const [basketNotice, setBasketNotice] = useState("");
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
@@ -163,7 +169,16 @@ export default function Shoplet() {
   const selectedTier = tiers.find((item) => item.id === tierId) ?? tiers[tiers.length - 1];
   const basketCount = basket.reduce((sum, item) => sum + item.qty, 0);
   const subtotal = basket.reduce((sum, item) => sum + item.price * item.qty, 0);
-  const shippingQuote = quoteShipping(basket, { provinceCode: form.provinceCode });
+  // Gutguard Daily monthly plans: never on a trial-only link. A plan is ordered on its own
+  // (one line, quantity 1) with free delivery, and the server refuses anything else.
+  const plans = trialOnly ? [] : shopProducts(products, "plan");
+  const isPlan = (id: string) => products.find((product) => product.id === id)?.kind === "plan";
+  const planBasket = basket.some((item) => isPlan(item.id));
+  // The tick is stored against the exact plan line, so any basket change unticks it.
+  const consentKey = planBasket ? `${basket[0].id}:${basket[0].price}` : "";
+  const planConsent = planBasket && consentFor === consentKey;
+  const quotedShipping = quoteShipping(basket, { provinceCode: form.provinceCode });
+  const shippingQuote = planBasket ? { ...quotedShipping, label: "Free delivery", fee: 0, error: "" } : quotedShipping;
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -237,14 +252,18 @@ export default function Shoplet() {
   useEffect(() => {
     if (!catalog) return;
     const trialOnlyLink = new URLSearchParams(window.location.search).has("trial");
-    setBasket((current) =>
-      current.flatMap((item) => {
+    setBasket((current) => {
+      const kept = current.flatMap((item) => {
         const product = catalog.products.find((entry) => entry.id === item.id && entry.status === "active");
         if (!product || (trialOnlyLink && product.kind !== "trial")) return [];
         const price = promoPrice(product.id, product.price, catalog.promos, new Date()).price;
-        return [{ ...item, name: `SynBIOTIC+ ${product.name}`, caps: product.caps, price }];
-      }),
-    );
+        const qty = product.kind === "plan" ? 1 : item.qty;
+        return [{ item: { ...item, name: orderLineName(product), caps: product.caps, price, qty }, kind: product.kind }];
+      });
+      // A plan is ordered on its own: if one was saved, it is the whole basket.
+      const plan = kept.find((entry) => entry.kind === "plan");
+      return plan ? [plan.item] : kept.map((entry) => entry.item);
+    });
   }, [catalog]);
 
   // Coming back from a cancelled Maya checkout should not cost the customer their basket.
@@ -335,18 +354,37 @@ export default function Shoplet() {
     const source = selectedItem;
     if (!source) return;
 
+    // A plan cannot share a basket, so adding a pack takes the plan's place.
+    const replacesPlan = planBasket;
     setBasket((current) => {
-      const existing = current.find((item) => item.id === source.id);
+      const lines = replacesPlan ? [] : current;
+      const existing = lines.find((item) => item.id === source.id);
       if (existing) {
-        return current.map((item) => (item.id === source.id ? { ...item, qty: Math.min(item.qty + 1, 20) } : item));
+        return lines.map((item) => (item.id === source.id ? { ...item, qty: Math.min(item.qty + 1, 20) } : item));
       }
       const price = priceOf(source).price;
-      return [...current, { id: source.id, name: `SynBIOTIC+ ${source.name}`, caps: source.caps, price, qty: 1 }];
+      return [...lines, { id: source.id, name: orderLineName(source), caps: source.caps, price, qty: 1 }];
     });
+    setConsentFor("");
+    setBasketNotice(
+      replacesPlan ? "Your Gutguard Daily plan was removed from the basket. A plan is ordered on its own, so place a separate order for it." : "",
+    );
+    setDrawerOpen(true);
+  }
+
+  function choosePlan(plan: Product) {
+    const replaced = basket.some((item) => item.id !== plan.id);
+    setBasket([{ id: plan.id, name: orderLineName(plan), caps: plan.caps, price: priceOf(plan).price, qty: 1 }]);
+    setConsentFor("");
+    setBasketNotice(
+      replaced ? "Gutguard Daily is ordered on its own, so it replaced the items that were in your basket. Order those separately." : "",
+    );
     setDrawerOpen(true);
   }
 
   function setLineQty(id: string, qty: number) {
+    setConsentFor("");
+    setBasketNotice("");
     setBasket((current) =>
       qty <= 0
         ? current.filter((item) => item.id !== id)
@@ -423,6 +461,10 @@ export default function Shoplet() {
       setSubmitError(shippingQuote.error);
       return;
     }
+    if (planBasket && !planConsent) {
+      setSubmitError("Please tick the box to agree to the monthly plan.");
+      return;
+    }
 
     setSubmitting(true);
     setStage("saving");
@@ -449,6 +491,7 @@ export default function Shoplet() {
         items: basket,
         subtotal,
         paymentMethod: "maya",
+        ...(planBasket ? { planConsent: true } : {}),
         // Read at submit, not at mount, so a referral link opened in another tab mid-session
         // still counts. Attribution is frozen into the row before the Maya redirect.
         referralSlug: readReferralSlug(),
@@ -826,6 +869,61 @@ export default function Shoplet() {
             </div>
           )}
 
+          {/* Gutguard Daily: monthly plans. No saved card and no automatic charge in this release -
+              a payment link is emailed before each refill - so the copy must never imply otherwise. */}
+          {catalog && plans.length ? (
+            <section className="shop-plans" aria-labelledby="shop-plans-title">
+              <p className="shop-kicker">Monthly plan</p>
+              <h2 id="shop-plans-title">Gutguard Daily</h2>
+              <p className="shop-note">
+                Pick a daily goal and we deliver your capsules every 30 days. We email you a payment link before each
+                refill, and nothing is charged until you pay it.
+              </p>
+              <div className="shop-card shop-options">
+                {plans.map((plan) => {
+                  const chosen = planBasket && basket[0].id === plan.id;
+                  return (
+                    <button
+                      key={plan.id}
+                      type="button"
+                      className={`shop-option shop-tier${chosen ? " active" : ""}`}
+                      aria-pressed={chosen}
+                      onClick={() => choosePlan(plan)}
+                    >
+                      <span className="shop-tier-row">
+                        <span>
+                          <strong>{plan.name}</strong>
+                          <small className="shop-tier-size">{plan.caps} capsules per 30 days</small>
+                          {plan.dosage ? <small>{plan.dosage}</small> : null}
+                        </span>
+                        <span className="shop-price">
+                          <b className="shop-tier-rate">
+                            {peso(priceOf(plan).price)}
+                            <i> per 30 days</i>
+                          </b>
+                        </span>
+                      </span>
+                      <span className="shop-tier-more">
+                        <span className="shop-tier-incl">
+                          {["Delivered every 30 days", "Free delivery", "Cancel anytime"].map((line) => (
+                            <span className="shop-tier-li" key={line}>
+                              <CheckIcon />
+                              {line}
+                            </span>
+                          ))}
+                        </span>
+                        <span className="shop-plan-cta">
+                          {chosen ? "In your basket" : "Choose this plan"}
+                          <ArrowRightIcon />
+                        </span>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+          ) : null}
+
           {/* Same line as the join form: who this sale is credited to, plus the code's public label. */}
           {referrer?.code ? (
             <p className="shop-referral-ref">
@@ -936,7 +1034,19 @@ export default function Shoplet() {
               </section>
             ) : (
               <>
-                <CartLines basket={basket} subtotal={subtotal} shippingFee={shippingQuote.fee} total={totalAmount} onQty={setLineQty} />
+                {basketNotice ? (
+                  <p className="shop-payment-note shop-plan-notice" role="status">
+                    {basketNotice}
+                  </p>
+                ) : null}
+                <CartLines
+                  basket={basket}
+                  subtotal={subtotal}
+                  shippingFee={shippingQuote.fee}
+                  total={totalAmount}
+                  onQty={setLineQty}
+                  plan={planBasket}
+                />
                 {!checkoutOpen ? (
                   <button
                     type="button"
@@ -991,7 +1101,10 @@ export default function Shoplet() {
                       <Field id="zip" label="ZIP" value={form.zip} error={errors.zip} onChange={setField} />
                     </div>
                     <div className="shop-address-tools">
-                      <span>{addressError || "Shipping is calculated from Davao after province selection."}</span>
+                      <span>
+                        {addressError ||
+                          (planBasket ? "Delivery is free on Gutguard Daily." : "Shipping is calculated from Davao after province selection.")}
+                      </span>
                       {addressError ? (
                         <button type="button" onClick={() => setAddressReloadKey((key) => key + 1)}>
                           Try again
@@ -1004,8 +1117,8 @@ export default function Shoplet() {
                         <strong>{peso(subtotal)}</strong>
                       </span>
                       <span>
-                        <small>Shipping {shippingQuote.label ? `(${shippingQuote.label})` : ""}</small>
-                        <strong>{shippingQuote.fee ? peso(shippingQuote.fee) : "Select province"}</strong>
+                        <small>Shipping {shippingQuote.label && !planBasket ? `(${shippingQuote.label})` : ""}</small>
+                        <strong>{planBasket ? "Free" : shippingQuote.fee ? peso(shippingQuote.fee) : "Select province"}</strong>
                       </span>
                       <span>
                         <small>Estimated weight</small>
@@ -1020,12 +1133,33 @@ export default function Shoplet() {
                       Pay securely on Maya with a credit or debit card, your Maya wallet, QRPh, or online banking. Your
                       order is saved first, so you can always come back and finish payment later.
                     </div>
+                    {planBasket ? (
+                      <>
+                        <p className="shop-note">
+                          This pays for your first 30 days. We email you a payment link before each refill, and nothing
+                          is charged until you pay it.
+                        </p>
+                        <label className="shop-plan-consent" htmlFor="shop-plan-consent">
+                          <input
+                            id="shop-plan-consent"
+                            type="checkbox"
+                            checked={planConsent}
+                            onChange={(event) => setConsentFor(event.target.checked ? consentKey : "")}
+                          />
+                          <span>{PLAN_CONSENT_TEXT}</span>
+                        </label>
+                      </>
+                    ) : null}
                     {shippingQuote.error ? <div className="shop-error">{shippingQuote.error}</div> : null}
-                    {submitError ? <div className="shop-error">{submitError}</div> : null}
-                    <button type="submit" className="shop-primary" disabled={submitting}>
+                    {submitError ? <div className="shop-error" role="alert">{submitError}</div> : null}
+                    <button type="submit" className="shop-primary" disabled={submitting || (planBasket && !planConsent)}>
                       <span>
                         {stage === "saving" ? "Saving your order" : `Pay ${peso(totalAmount)} with Maya`}
-                        <small>You will receive an order email and a link to track it.</small>
+                        <small>
+                          {planBasket && !planConsent
+                            ? "Tick the box above to continue."
+                            : "You will receive an order email and a link to track it."}
+                        </small>
                       </span>
                       <ArrowRightIcon />
                     </button>
@@ -1099,12 +1233,15 @@ function CartLines({
   shippingFee,
   total,
   onQty,
+  plan = false,
 }: {
   basket: ShopOrderItem[];
   subtotal: number;
   shippingFee: number;
   total: number;
   onQty: (id: string, qty: number) => void;
+  /** A Gutguard Daily basket: one line, no quantity control, free delivery. */
+  plan?: boolean;
 }) {
   if (basket.length === 0) return <p className="shop-empty">Your basket is empty. Add a trial or protocol first.</p>;
 
@@ -1115,18 +1252,24 @@ function CartLines({
           <div>
             <strong>{item.name}</strong>
             <span>
-              {item.caps} capsules - {peso(item.price)}
+              {plan ? `${item.caps} capsules every 30 days` : `${item.caps} capsules - ${peso(item.price)}`}
             </span>
           </div>
-          <div className="shop-qty">
-            <button type="button" onClick={() => onQty(item.id, item.qty - 1)} aria-label="Decrease quantity">
-              -
+          {plan ? (
+            <button type="button" className="shop-secondary shop-plan-remove" onClick={() => onQty(item.id, 0)}>
+              Remove
             </button>
-            <span>{item.qty}</span>
-            <button type="button" onClick={() => onQty(item.id, item.qty + 1)} aria-label="Increase quantity">
-              +
-            </button>
-          </div>
+          ) : (
+            <div className="shop-qty">
+              <button type="button" onClick={() => onQty(item.id, item.qty - 1)} aria-label="Decrease quantity">
+                -
+              </button>
+              <span>{item.qty}</span>
+              <button type="button" onClick={() => onQty(item.id, item.qty + 1)} aria-label="Increase quantity">
+                +
+              </button>
+            </div>
+          )}
           <b>{peso(item.price * item.qty)}</b>
         </article>
       ))}
@@ -1136,7 +1279,7 @@ function CartLines({
       </div>
       <div className="shop-total">
         <span>Shipping</span>
-        <strong>{shippingFee ? peso(shippingFee) : "Select address"}</strong>
+        <strong>{plan ? "Free" : shippingFee ? peso(shippingFee) : "Select address"}</strong>
       </div>
       <div className="shop-total grand">
         <span>Total</span>

@@ -20,6 +20,7 @@ import {
   MessageSquareQuote,
   Package,
   QrCode,
+  Repeat,
   Send,
   ShoppingBag,
   Stethoscope,
@@ -62,6 +63,7 @@ export const NAV_GROUPS: NavGroup[] = [
     items: [
       { href: "/admin/orders", label: "Orders", icon: ShoppingBag },
       { href: "/admin/products", label: "Products", icon: Package },
+      { href: "/admin/plans", label: "Plans", icon: Repeat },
       { href: "/admin/promos", label: "Promotions", icon: Tag },
       { href: "/admin/referred-shops", label: "Referred clinics", icon: Store },
     ],
