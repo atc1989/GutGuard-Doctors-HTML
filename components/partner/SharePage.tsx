@@ -7,12 +7,14 @@ import {
   Copy,
   Download,
   ExternalLink,
+  FileDown,
   Lock,
   Printer,
   Share2,
   X,
 } from "lucide-react";
 import { Logo } from "@/components/GutguardSite";
+import { BRIEFER_PDF_PATH, stampBrieferQr } from "@/lib/briefer-pdf";
 import {
   PageHeader,
   QR_LOGO_PROPS,
@@ -40,6 +42,7 @@ export default function SharePage() {
   const posterTriggerRef = useRef<HTMLButtonElement>(null);
   const [qrMode, setQrMode] = useState<PartnerQrMode>("shop");
   const [posterOpen, setPosterOpen] = useState(false);
+  const [brieferState, setBrieferState] = useState<"idle" | "busy" | "error">("idle");
 
   const isMainStore = dashboard.partner.store_type === "main";
   const isAffiliate = dashboard.partner.store_type === "affiliate";
@@ -152,6 +155,27 @@ export default function SharePage() {
     anchor.href = canvas.toDataURL("image/png");
     anchor.download = `gutguard-${qrMode}-qr-${dashboard.partner.routing_slug}.png`;
     anchor.click();
+  }
+
+  // Only offered on the Referral tab, where the hidden canvas holds the referral QR.
+  async function downloadBriefer() {
+    const canvas = qrRef.current?.querySelector("canvas");
+    if (!canvas || brieferState === "busy") return;
+    setBrieferState("busy");
+    try {
+      const response = await fetch(BRIEFER_PDF_PATH);
+      if (!response.ok) throw new Error(`Briefer download failed: ${response.status}`);
+      const stamped = await stampBrieferQr(await response.arrayBuffer(), canvas.toDataURL("image/png"));
+      const url = URL.createObjectURL(new Blob([stamped as BlobPart], { type: "application/pdf" }));
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = `Gutguard-Clinical-Partner-Briefer-${dashboard.partner.routing_slug}.pdf`;
+      anchor.click();
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      setBrieferState("idle");
+    } catch {
+      setBrieferState("error");
+    }
   }
 
   return (
@@ -395,7 +419,25 @@ export default function SharePage() {
                   <Printer size={14} />
                   <span>Preview poster</span>
                 </button>
+                {qrMode === "referral" ? (
+                  <button
+                    type="button"
+                    className="shop-secondary"
+                    onClick={downloadBriefer}
+                    disabled={brieferState === "busy"}
+                  >
+                    <FileDown size={14} />
+                    <span>{brieferState === "busy" ? "Preparing PDF…" : "Download briefer PDF"}</span>
+                  </button>
+                ) : null}
               </div>
+              {qrMode === "referral" ? (
+                <p role="status" style={{ margin: 0, fontSize: "12px", lineHeight: 1.5, color: brieferState === "error" ? "var(--danger, #b42318)" : "var(--ink-3)" }}>
+                  {brieferState === "error"
+                    ? "The briefer could not be prepared. Check your connection and try again."
+                    : "A 7-page briefer for fellow physicians. The QR on its last page is your referral QR. About 21 MB."}
+                </p>
+              ) : null}
             </>
           )}
         </article>
