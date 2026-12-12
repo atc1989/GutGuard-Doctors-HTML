@@ -3,6 +3,7 @@
 User-visible changes only. Rules: see "Patch notes" in `AGENTS.md`.
 
 ## Unreleased
+- Order page: a Gutguard Daily order now shows shipping as "Free" instead of "For review".
 - Partner Share page: the Referral QR tab has a new "Download briefer PDF" button. It downloads the 7-page Clinical Partner briefer for fellow physicians with your own referral QR on the last page ("Scan to register"), so a doctor who scans it registers under you. It is not offered while an Affiliate store's Referral QR is still locked.
 - Shop checkout: you can now order for someone else. Choose "Someone else" under "Who is it for?", add their full name and mobile number, and enter their address. The receipt and the checkout code still go to you; the order page, the receipt email and Admin → Orders show who the parcel is for. A Gutguard Daily plan bought for someone keeps delivering its refills to them.
 - Shop checkout: the form is grouped into Your order, You, Deliver to and Pay with, with one set of totals (Items, Shipping, Total today) after the address. The Pay button stays in view while you scroll; if something is missing it says what in one line under the button and puts the cursor in the first field to fix. The estimated parcel weight is no longer shown.
