@@ -186,6 +186,8 @@ export type ShopOrderInput = {
   referralSlug: string;
   /** The buyer ticked the Gutguard Daily consent box. Required when the basket is a plan. */
   planConsent?: boolean;
+  /** The consent ticked was the saved-card wording: refills are charged to the card. */
+  planCard?: boolean;
   /** Paying for someone else: who the parcel is for. The address fields are then theirs. */
   recipient?: { name: string; mobile: string };
 };
@@ -867,6 +869,51 @@ export async function startMayaCheckout(orderId: string): Promise<{ redirectUrl?
   }
 
   return body as { redirectUrl?: string; orderUrl: string; alreadyPaid?: boolean };
+}
+
+/** Maya's public key and API base, for tokenizing a card in the browser. Null when card saving is off. */
+export type VaultConfig = { publicKey: string; apiBase: string } | null;
+
+/**
+ * Sends the card straight from the browser to Maya (Create Payment Token, public key) and returns
+ * Maya's token. The card number never reaches our server, logs or database.
+ */
+export async function tokenizeCard(
+  vault: NonNullable<VaultConfig>,
+  card: { number: string; expMonth: string; expYear: string; cvc: string },
+): Promise<string> {
+  const response = await fetch(`${vault.apiBase}/payments/v1/payment-tokens`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Basic ${btoa(`${vault.publicKey}:`)}` },
+    body: JSON.stringify({ card }),
+  });
+  const body = await response.json().catch(() => null);
+  if (!response.ok || typeof body?.paymentTokenId !== "string") {
+    throw new Error("Maya could not read this card. Please check the number, expiry and CVC.");
+  }
+  return body.paymentTokenId;
+}
+
+/** Saves the tokenized card for this plan order; the buyer then verifies it on Maya's page. */
+export async function startVaultSave(
+  orderId: string,
+  paymentTokenId: string,
+): Promise<{ verificationUrl?: string; alreadyPaid?: boolean; orderUrl?: string }> {
+  const response = await fetch("/api/maya/vault", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ orderId, paymentTokenId }),
+  });
+  const body = await response.json().catch(() => null);
+  if (!response.ok) {
+    const error = new Error(body?.error ?? "Your card could not be saved.");
+    if (body?.needsMobileVerification) {
+      error.name = "MobileNotVerified";
+      Object.assign(error, { codePending: Boolean(body.codePending) });
+    }
+    throw error;
+  }
+  return body as { verificationUrl?: string; alreadyPaid?: boolean; orderUrl?: string };
 }
 
 /**

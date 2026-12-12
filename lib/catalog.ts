@@ -190,6 +190,11 @@ export const PLAN_CONSENT_VERSION = "2026-12-09";
 export const PLAN_CONSENT_TEXT =
   "I agree that Gutguard Daily is delivered every 30 days and that I will be sent a payment link for each refill at this price until I cancel. I can cancel anytime from the link in any plan email.";
 
+/** The same, for a buyer who saved a card (Maya Vault): refills are charged, not paid by link. */
+export const PLAN_CARD_CONSENT_VERSION = "2026-12-11-card";
+export const PLAN_CARD_CONSENT_TEXT =
+  "I agree that Gutguard Daily is delivered every 30 days and that my saved card is charged this price for each refill until I cancel. If a charge does not go through, I will be sent a payment link instead. I can cancel anytime from the link in any plan email.";
+
 /**
  * The plan product when the lines are exactly one plan, quantity 1. "mixed" when a plan is
  * combined with anything else (never sold that way), null when no line is a plan.

@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { shopOrigin } from "@/lib/maya-payable";
 import { runPlanRenewals } from "@/lib/plan-renewal-job";
 import { isSupabaseAdminConfigured } from "@/lib/supabase-admin";
 
@@ -18,7 +19,7 @@ export async function GET(request: Request) {
   }
 
   try {
-    const result = await runPlanRenewals();
+    const result = await runPlanRenewals(shopOrigin(request));
     return NextResponse.json(result, { status: result.errors.length ? 500 : 200 });
   } catch (error) {
     console.error("Plan renewals failed", error);

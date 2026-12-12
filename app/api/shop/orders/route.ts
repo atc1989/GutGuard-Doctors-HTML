@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import type { ShopOrderInput } from "@/lib/api";
-import { loadCatalog, planInOrder, PLAN_CONSENT_VERSION, priceOrderLines } from "@/lib/catalog";
+import { loadCatalog, planInOrder, PLAN_CARD_CONSENT_VERSION, PLAN_CONSENT_VERSION, priceOrderLines } from "@/lib/catalog";
+import { isVaultEnabled } from "@/lib/maya-vault";
 import { verifyOrderAddress } from "@/lib/order-address";
 import { estimateShippingWeight, quoteShipping } from "@/lib/shipping";
 import { normalizeMobile, recipientProblem } from "@/lib/validation";
@@ -140,7 +141,13 @@ export async function POST(request: Request) {
 
     // create_shop_order has no parameters for these, so they are written right after it.
     const extras = {
-      ...(plan ? { plan_consent_at: new Date().toISOString(), plan_consent_version: PLAN_CONSENT_VERSION } : {}),
+      // Which wording the buyer ticked: the saved-card one only exists while card saving is on.
+      ...(plan
+        ? {
+            plan_consent_at: new Date().toISOString(),
+            plan_consent_version: input.planCard === true && isVaultEnabled() ? PLAN_CARD_CONSENT_VERSION : PLAN_CONSENT_VERSION,
+          }
+        : {}),
       ...(recipient ? { recipient_name: text(recipient.name), recipient_mobile: normalizeMobile(text(recipient.mobile)) } : {}),
     };
     if (Object.keys(extras).length) {

@@ -34,6 +34,8 @@ export async function POST(request: Request) {
     const payment = await getMayaPayment(paymentId);
     const reference = payment.requestReferenceNumber ?? "";
     if (!reference) return NextResponse.json({ error: "Payment has no reference number" }, { status: 422 });
+    // Maya's small card check when a card is saved (/api/maya/vault): not a payment of any order.
+    if (reference.startsWith("VC-")) return NextResponse.json({ ok: true, ignored: "card check" });
 
     // The first attempt's reference is the order code itself; retries add a "-2" style
     // suffix. Try the exact code first: an order code can itself end in "-<digits>"

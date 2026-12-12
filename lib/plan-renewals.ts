@@ -1,7 +1,8 @@
 /*
  * Gutguard Daily refills by payment link. Pure: the daily job loads the rows, asks
  * `planRenewals` what today needs, and does it. Ported from the gutguard repo's
- * lib/site/plan-renewals.ts, without skips, pauses or saved cards (not in release 1).
+ * lib/site/plan-renewals.ts, without skips or pauses. A plan with a saved card (Maya Vault) is
+ * charged on the due date instead of being reminded; a declined card falls back to the link.
  *
  * The refill now due is plan.started_on + CYCLE_DAYS. Paying a refill, or letting one
  * expire unpaid, moves started_on to that refill's due date, so the next one is due
@@ -27,13 +28,18 @@ export type RenewalAction =
   | { type: "cancelOrder"; orderId: string }
   | { type: "expire"; orderId: string; planId: string; startedOn: string }
   | { type: "remind"; orderId: string }
-  | { type: "createOrder"; planId: string; due: string };
+  | { type: "createOrder"; planId: string; due: string }
+  /** Charge the saved card. `last`: no more tries after this one, a decline sends the pay link. */
+  | { type: "charge"; orderId: string; last: boolean };
 
 export const CYCLE_DAYS = 30;
 /** The link goes out this many days before the due date. */
 export const LINK_DAYS_BEFORE = 3;
 /** Still unpaid this many days after the due date: the refill is cancelled, the plan goes on. */
 export const EXPIRE_DAYS_AFTER = 7;
+/** A saved card is charged on these days after the due date (0 = the due date), once a day. */
+export const CHARGE_DAYS = [0, 1];
+export const isLastChargeDay = (late: number) => late === CHARGE_DAYS[CHARGE_DAYS.length - 1];
 
 export function addDays(day: string, days: number): string {
   const [y, m, d] = day.split("-").map(Number);
@@ -51,8 +57,16 @@ const isPaid = (o: RenewalOrder) => o.payment_status === "paid";
 const isOpen = (o: RenewalOrder) => !isPaid(o) && o.payment_status !== "refunded" && o.status !== "cancelled";
 
 /** Today's actions. Each step sees the plans as the earlier steps left them. */
-export function planRenewals(input: { today: string; plans: PlanRow[]; orders: RenewalOrder[] }): RenewalAction[] {
-  const { today, orders } = input;
+export function planRenewals(input: {
+  today: string;
+  plans: PlanRow[];
+  orders: RenewalOrder[];
+  /** Ids of plans whose buyer has an active saved card. */
+  cards?: Set<string>;
+  /** Order id -> the days its card was already tried. */
+  charged?: Map<string, string[]>;
+}): RenewalAction[] {
+  const { today, orders, cards = new Set<string>(), charged = new Map<string, string[]>() } = input;
   const plans = new Map(input.plans.map((p) => [p.id, { ...p }]));
   const actions: RenewalAction[] = [];
   const active = (id: string) => {
@@ -68,7 +82,9 @@ export function planRenewals(input: { today: string; plans: PlanRow[]; orders: R
     plan.started_on = order.renewal_due;
   }
 
-  // 2. Unpaid refills: cancel one whose plan ended or moved on, expire one a week late, else remind once.
+  // 2. Unpaid refills: cancel one whose plan ended or moved on, expire one a week late, else remind
+  //    once. A saved card is charged on CHARGE_DAYS instead; after its last decline the job sends
+  //    the card-failed email with the link, which counts as the reminder.
   const gone = new Set<string>();
   for (const order of orders.filter(isOpen)) {
     const plan = active(order.plan_id);
@@ -82,6 +98,10 @@ export function planRenewals(input: { today: string; plans: PlanRow[]; orders: R
       actions.push({ type: "expire", orderId: order.id, planId: plan.id, startedOn: order.renewal_due });
       plan.started_on = order.renewal_due;
       gone.add(order.id);
+    } else if (cards.has(plan.id) && CHARGE_DAYS.includes(late)) {
+      if (!(charged.get(order.id) ?? []).includes(today)) {
+        actions.push({ type: "charge", orderId: order.id, last: isLastChargeDay(late) });
+      }
     } else if (late >= 0 && !order.reminded) {
       actions.push({ type: "remind", orderId: order.id });
     }

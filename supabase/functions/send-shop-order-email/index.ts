@@ -14,13 +14,18 @@ const corsHeaders = {
 /**
  * "saved" is the order-received email; "paid" is the receipt fired by the Maya webhook.
  * The rest are Gutguard Daily plan emails, sent by the daily job and the cancel routes:
- * "renewal_link" (refill ready to pay), "renewal_due" (one reminder), "plan_cancelled".
+ * "renewal_link" (refill ready to pay), "renewal_due" (one reminder), "plan_cancelled", and for a
+ * buyer with a saved card "renewal_card" (the card will be charged on the due date) and
+ * "renewal_card_failed" (it could not be charged: here is the payment link).
  */
-const EMAIL_KINDS = ["saved", "paid", "renewal_link", "renewal_due", "plan_cancelled"] as const;
+const EMAIL_KINDS = ["saved", "paid", "renewal_link", "renewal_due", "renewal_card", "renewal_card_failed", "plan_cancelled"] as const;
 type EmailKind = (typeof EMAIL_KINDS)[number];
 
 /** The plan an order belongs to: its first order and every refill carry plan_id. */
 type Plan = { cancel_token: string; started_on: string };
+
+/** The buyer's saved card (Maya Vault): `active` is the one charged for refills, if any. */
+type Cards = { active: { brand: string | null; last4: string | null } | null; any: boolean };
 
 type RequestPayload = {
   orderId?: string;
@@ -104,11 +109,24 @@ serveWithCors(async (req) => {
     }
     if (kind !== "saved" && kind !== "paid" && !plan) return jsonResponse({ error: "Order has no plan" }, 409);
 
+    // A plan's refills are charged to the buyer's saved card when there is one. The card tables
+    // exist in a schema only once its saved-card migration has run: an error means "no card".
+    const cards: Cards = { active: null, any: false };
+    if (plan && email) {
+      const { data: cardRows } = await supabase
+        .schema(dbSchema).from("shop_vault_cards").select("brand, last4, status").eq("email", email).in("status", ["active", "removed"]);
+      const rows = (cardRows ?? []) as Array<{ brand: string | null; last4: string | null; status: string }>;
+      cards.any = rows.length > 0;
+      cards.active = rows.find((row) => row.status === "active") ?? null;
+    }
+
     const subject = {
       saved: `We received your GutGuard order ${order.order_code}`,
       paid: `Payment confirmed for GutGuard order ${order.order_code}`,
       renewal_link: `Your Gutguard Daily refill is ready to pay (order ${order.order_code})`,
       renewal_due: `Reminder: your Gutguard Daily refill is due (order ${order.order_code})`,
+      renewal_card: `Your Gutguard Daily refill is coming up (order ${order.order_code})`,
+      renewal_card_failed: `We could not charge your card for your Gutguard Daily refill (order ${order.order_code})`,
       plan_cancelled: "Your Gutguard Daily plan is cancelled",
     }[kind];
 
@@ -149,7 +167,7 @@ serveWithCors(async (req) => {
         from: fromEmail,
         to: [email],
         subject,
-        html: renderEmail(order, kind, dbSchema, plan),
+        html: renderEmail(order, kind, dbSchema, plan, cards),
         reply_to: replyTo,
       }),
     });
@@ -206,8 +224,8 @@ async function recordSendAttempt(
   if (error) throw new Error("Could not record receipt delivery; retry required");
 }
 
-function renderEmail(order: ShopOrder, kind: EmailKind, dbSchema: string, plan: Plan | null) {
-  if (kind !== "saved" && kind !== "paid") return renderPlanEmail(order, kind, dbSchema, plan!);
+function renderEmail(order: ShopOrder, kind: EmailKind, dbSchema: string, plan: Plan | null, cards: Cards) {
+  if (kind !== "saved" && kind !== "paid") return renderPlanEmail(order, kind, dbSchema, plan!, cards);
   const isPaid = kind === "paid";
   // Consignment/cash are settled offline and approved by an admin - no Maya link to chase.
   const isOffline = Boolean(order.payment_method) && order.payment_method !== "maya";
@@ -260,7 +278,7 @@ function renderEmail(order: ShopOrder, kind: EmailKind, dbSchema: string, plan: 
             <p style="margin:8px 0 0;text-align:right;font-family:Georgia,serif;font-size:24px;color:#141019;">Total ${formatPeso(Number(order.total_amount ?? order.subtotal ?? 0))}</p>
           </div>
           <p style="margin:22px 0 0;color:#3A3A48;font-size:14px;line-height:1.55;"><strong>Delivery address:</strong><br>${deliveryBlock(order)}</p>
-          ${isPaid && plan ? planNote(order, plan, siteUrl) : ""}
+          ${isPaid && plan ? planNote(order, plan, siteUrl, cards) : ""}
           <p style="margin:26px 0 0;color:#6B6B7A;font-size:13px;line-height:1.5;">${
             isPaid
               ? "Keep this email for your records. Reply here if anything about the order looks wrong."
@@ -290,12 +308,28 @@ function formatDay(day: string) {
 const cancelUrl = (plan: Plan, siteUrl: string) => `${siteUrl}/shop/plan/cancel/${encodeURIComponent(plan.cancel_token)}`;
 
 /** On the paid receipt of a plan order (first order or refill): when the next refill is, and how to cancel. */
-function planNote(order: ShopOrder, plan: Plan, siteUrl: string) {
+function planNote(order: ShopOrder, plan: Plan, siteUrl: string, cards: Cards) {
   const next = addDays(order.renewal_due ?? plan.started_on, CYCLE_DAYS);
+  if (cards.active) {
+    return `<p style="margin:22px 0 0;padding:14px 16px;background:#F4F1EA;color:#3A3A48;font-size:14px;line-height:1.55;"><strong>Your Gutguard Daily plan is active.</strong><br>Your next refill is due on ${formatDay(next)}. We email you 3 days before, then charge ${cardLabel(cards)} on that day. <a href="${cancelUrl(plan, siteUrl)}" style="color:#0608A9;">Cancel your plan</a> anytime and the charges stop.</p>`;
+  }
   return `<p style="margin:22px 0 0;padding:14px 16px;background:#F4F1EA;color:#3A3A48;font-size:14px;line-height:1.55;"><strong>Your Gutguard Daily plan is active.</strong><br>Your next refill is due on ${formatDay(next)}. We email you a payment link 3 days before. Nothing is charged automatically. <a href="${cancelUrl(plan, siteUrl)}" style="color:#0608A9;">Cancel your plan</a> anytime.</p>`;
 }
 
-function renderPlanEmail(order: ShopOrder, kind: "renewal_link" | "renewal_due" | "plan_cancelled", dbSchema: string, plan: Plan) {
+/** "your saved Visa card ending 1234", with whatever of that Maya told us. */
+function cardLabel(cards: Cards) {
+  const brand = cards.active?.brand ? ` ${escapeHtml(cards.active.brand)}` : "";
+  const last4 = cards.active?.last4 ? ` ending ${escapeHtml(cards.active.last4)}` : "";
+  return `your saved${brand} card${last4}`;
+}
+
+function renderPlanEmail(
+  order: ShopOrder,
+  kind: "renewal_link" | "renewal_due" | "renewal_card" | "renewal_card_failed" | "plan_cancelled",
+  dbSchema: string,
+  plan: Plan,
+  cards: Cards,
+) {
   const siteUrl = dbSchema === "sandbox" ? SANDBOX_SITE_URL : PROD_SITE_URL;
   const name = escapeHtml(order.customer_name ?? "there");
   const frame = (eyebrow: string, heading: string, body: string) => `
@@ -316,7 +350,7 @@ function renderPlanEmail(order: ShopOrder, kind: "renewal_link" | "renewal_due" 
     return frame(
       "Plan cancelled",
       "Your Gutguard Daily plan is cancelled.",
-      text(`Hi ${name}, your plan has been cancelled. No more refills will be made and no more payment links will be sent.`) +
+      text(`Hi ${name}, your plan has been cancelled. No more refills will be made and no more payment links will be sent.${cards.any ? " Your saved card has been removed and will not be charged again." : ""}`) +
         text("A refill you already paid for still ships. You can start a new plan anytime from the shop.") +
         button(`${siteUrl}/shop`, "Visit the shop") +
         `<p style="margin:26px 0 0;color:#6B6B7A;font-size:13px;line-height:1.5;">If you did not ask for this, reply to this email.</p>`,
@@ -327,6 +361,35 @@ function renderPlanEmail(order: ShopOrder, kind: "renewal_link" | "renewal_due" 
   const item = (Array.isArray(order.items) ? order.items : [])[0];
   const total = formatPeso(Number(order.total_amount ?? 0));
   const orderUrl = `${siteUrl}/shop/order/${encodeURIComponent(order.order_code)}`;
+  const shipsTo = `<p style="margin:22px 0 0;color:#3A3A48;font-size:14px;line-height:1.55;"><strong>This refill ships to:</strong><br>${deliveryBlock(order)}<br>If your address has changed, reply to this email before ${kind === "renewal_card" ? "the due date" : "you pay"}.</p>`;
+  const fine = (html: string) => `<p style="margin:26px 0 0;color:#6B6B7A;font-size:13px;line-height:1.5;">${html}</p>`;
+  const cancelLink = `<a href="${cancelUrl(plan, siteUrl)}" style="color:#0608A9;">cancel it here</a>`;
+
+  if (kind === "renewal_card") {
+    return frame(
+      "Gutguard Daily refill",
+      "Your next refill is coming up.",
+      text(`Hi ${name}, your Gutguard Daily refill is due on <strong>${due}</strong>. On that day we charge ${cardLabel(cards)} <strong>${total}</strong> and ship your refill. You do not need to do anything.`) +
+        text(`<strong>${escapeHtml(item?.name ?? "Gutguard Daily")}</strong><br>${total}, delivery included.`) +
+        button(orderUrl, "View refill") +
+        shipsTo +
+        fine(`If the charge does not go through, we try once more the next day and then email you a payment link instead. To stop the plan before the charge, ${cancelLink}.`),
+    );
+  }
+
+  if (kind === "renewal_card_failed") {
+    return frame(
+      "Card not charged",
+      "We could not charge your card.",
+      text(`Hi ${name}, we tried to charge your saved card for your Gutguard Daily refill, due on <strong>${due}</strong>, and it did not go through. Order <strong>${escapeHtml(order.order_code)}</strong> is waiting for payment.`) +
+        text(`<strong>${escapeHtml(item?.name ?? "Gutguard Daily")}</strong><br>${total}, delivery included.`) +
+        text("Pay on Maya from your order page and we ship your refill. Before the Maya payment opens you will be asked for a 6-digit checkout code, which your order page emails to you.") +
+        button(orderUrl, "View refill and pay") +
+        shipsTo +
+        fine(`If you do not pay, this refill is skipped: its link closes 7 days after the due date and your plan continues with the next refill. To stop the plan, ${cancelLink}.`),
+    );
+  }
+
   return frame(
     kind === "renewal_link" ? "Gutguard Daily refill" : "Refill reminder",
     kind === "renewal_link" ? "Your next refill is ready to pay." : "Your refill is waiting for payment.",

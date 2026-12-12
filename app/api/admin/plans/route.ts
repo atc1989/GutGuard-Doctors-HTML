@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { adminErrorMessage } from "@/lib/admin-error";
 import { getAdminPasswordFromSession } from "@/lib/admin-session";
 import { addDays, CYCLE_DAYS } from "@/lib/plan-renewals";
+import { isVaultEnabled, removeSavedCard } from "@/lib/maya-vault";
 import { cancelPlan } from "@/lib/plans";
 import { supabaseAdminShop } from "@/lib/supabase-admin";
 
@@ -28,10 +29,21 @@ export async function GET() {
   const denied = await guard();
   if (denied) return denied;
 
-  const [plans, products] = await Promise.all([
+  const [plans, products, cards] = await Promise.all([
     supabaseAdminShop!.from("shop_plans").select(PLAN_COLUMNS).order("created_at", { ascending: false }).limit(LIST_LIMIT),
     supabaseAdminShop!.from("products").select("id, name"),
+    // Saved cards (Maya Vault): brand and last 4 digits only. Not read while card saving is off.
+    isVaultEnabled()
+      ? supabaseAdminShop!.from("shop_vault_cards").select("email, brand, last4").eq("status", "active")
+      : { data: [], error: null },
   ]);
+  if (cards.error) console.error("Saved cards not loaded for admin Plans", cards.error.message);
+  const cardByEmail = new Map(
+    ((cards.data ?? []) as { email: string; brand: string | null; last4: string | null }[]).map((card) => [
+      card.email,
+      [card.brand, card.last4 ? `ending ${card.last4}` : ""].filter(Boolean).join(" ") || "Saved card",
+    ]),
+  );
   const error = plans.error ?? products.error;
   if (error) return NextResponse.json({ error: adminErrorMessage(error, "Failed to load plans.") }, { status: 500 });
 
@@ -57,6 +69,8 @@ export async function GET() {
         city: String(row.city ?? ""),
         province: String(row.province ?? ""),
         zip: String(row.zip ?? ""),
+        // "" = refills are paid by link. A cancelled plan's card is already removed.
+        card: row.status === "active" ? cardByEmail.get(String(row.email ?? "")) ?? "" : "",
         cancelledAt: typeof row.cancelled_at === "string" ? row.cancelled_at : null,
         createdAt: String(row.created_at ?? ""),
       };
@@ -79,6 +93,20 @@ export async function POST(req: NextRequest) {
       }
     } catch (error) {
       return NextResponse.json({ error: adminErrorMessage(error, "Could not cancel the plan.") }, { status: 500 });
+    }
+    return NextResponse.json({ ok: true });
+  }
+
+  // Stops the automatic charges; the plan goes on and its refills come as a payment link.
+  if (body.action === "removeCard") {
+    const { data: plan } = await supabaseAdminShop!.from("shop_plans").select("email").eq("id", id).maybeSingle();
+    if (!plan?.email) return NextResponse.json({ error: "This plan no longer exists." }, { status: 409 });
+    try {
+      if (!(await removeSavedCard(supabaseAdminShop!, plan.email))) {
+        return NextResponse.json({ error: "This plan has no saved card." }, { status: 409 });
+      }
+    } catch (error) {
+      return NextResponse.json({ error: adminErrorMessage(error, "Could not remove the saved card.") }, { status: 500 });
     }
     return NextResponse.json({ ok: true });
   }

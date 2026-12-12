@@ -28,6 +28,8 @@ type Plan = {
   city: string;
   province: string;
   zip: string;
+  /** The saved card that pays the refills ("Visa ending 1234"), or "" when they are paid by link. */
+  card: string;
 };
 type Delivery = Pick<Plan, "firstName" | "lastName" | "mobile" | "address" | "barangay" | "city" | "province" | "zip">;
 type Tab = "active" | "cancelled" | "all";
@@ -72,6 +74,7 @@ export default function AdminPlansPage() {
   // Separate from editing so the panel keeps its content while it slides out.
   const [panelOpen, setPanelOpen] = useState(false);
   const [cancelling, setCancelling] = useState<Plan | null>(null);
+  const [removingCard, setRemovingCard] = useState<Plan | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -123,6 +126,23 @@ export default function AdminPlansPage() {
     }
   }
 
+  async function removeCard() {
+    if (!removingCard) return;
+    setIsSaving(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await request("/api/admin/plans", { action: "removeCard", id: removingCard.id });
+      setNotice(`Saved card removed for ${removingCard.email}. Their refills now come as a payment link.`);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not remove the saved card.");
+    } finally {
+      setRemovingCard(null);
+      setIsSaving(false);
+      await load();
+    }
+  }
+
   async function cancel() {
     if (!cancelling) return;
     setIsSaving(true);
@@ -157,6 +177,12 @@ export default function AdminPlansPage() {
       { id: "started", accessorKey: "startedOn", meta: { label: "Started" }, cell: ({ row }) => day(row.original.startedOn) },
       { id: "nextDue", accessorKey: "nextDue", meta: { label: "Next refill due" }, cell: ({ row }) => day(row.original.nextDue) },
       {
+        id: "card",
+        accessorKey: "card",
+        meta: { label: "Refills paid by" },
+        cell: ({ row }) => (row.original.status === "active" ? row.original.card || "Payment link" : "—"),
+      },
+      {
         id: "price",
         accessorKey: "price",
         meta: { label: "Price", align: "right" },
@@ -179,6 +205,9 @@ export default function AdminPlansPage() {
                 label={`Actions for ${row.original.email}`}
                 actions={[
                   { label: "Edit delivery details", onSelect: () => open(row.original) },
+                  ...(row.original.card
+                    ? [{ label: "Remove saved card", destructive: true, disabled: isSaving, onSelect: () => setRemovingCard(row.original) }]
+                    : []),
                   { label: "Cancel plan", destructive: true, disabled: isSaving, onSelect: () => setCancelling(row.original) },
                 ]}
               />
@@ -262,11 +291,21 @@ export default function AdminPlansPage() {
         open={Boolean(cancelling)}
         onOpenChange={(isOpen) => !isOpen && setCancelling(null)}
         title={`Cancel the plan for ${cancelling?.email ?? ""}?`}
-        description="No more refills will be created. An unpaid refill is cancelled; a paid one still ships. The buyer gets an email. This can't be undone."
+        description="No more refills will be created. An unpaid refill is cancelled; a paid one still ships. A saved card is removed and never charged again. The buyer gets an email. This can't be undone."
         confirmLabel="Cancel plan"
         destructive
         busy={isSaving}
         onConfirm={cancel}
+      />
+      <ConfirmDialog
+        open={Boolean(removingCard)}
+        onOpenChange={(isOpen) => !isOpen && setRemovingCard(null)}
+        title={`Remove the saved card for ${removingCard?.email ?? ""}?`}
+        description="The card is no longer charged for refills. The plan stays active and each refill is emailed as a payment link. The buyer is not emailed about this. This can't be undone."
+        confirmLabel="Remove card"
+        destructive
+        busy={isSaving}
+        onConfirm={removeCard}
       />
     </PageBody>
   );

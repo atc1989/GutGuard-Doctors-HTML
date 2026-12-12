@@ -7,11 +7,15 @@ import { Menu, X } from "lucide-react";
 import { ArrowRightIcon, CheckIcon } from "@/components/Icons";
 import { Logo } from "@/components/GutguardSite";
 import { CompareSheet, FullCompare } from "@/components/ShopCompare";
-import { createShopOrder, getPartnerInvitation, loadShopCatalog, sendCheckoutCode, sendShopOrderEmail, startMayaCheckout, verifyCheckoutCode, type ShopOrderItem } from "@/lib/api";
+import {
+  createShopOrder, getPartnerInvitation, loadShopCatalog, sendCheckoutCode, sendShopOrderEmail, startMayaCheckout, startVaultSave,
+  tokenizeCard, verifyCheckoutCode, type ShopOrderItem, type VaultConfig,
+} from "@/lib/api";
 import {
   DEFAULT_PRODUCTS,
   formatPromoDay,
   orderLineName,
+  PLAN_CARD_CONSENT_TEXT,
   PLAN_CONSENT_TEXT,
   promoPerCap,
   promoPrice,
@@ -114,7 +118,8 @@ const CONTACT_FIELDS: Array<keyof FormState> = ["mobile", "firstName", "lastName
 const peso = (value: number) =>
   new Intl.NumberFormat("en-PH", { style: "currency", currency: "PHP", maximumFractionDigits: 0 }).format(value);
 
-export default function Shoplet() {
+/** `vault`: set when a Gutguard Daily plan may save a card for its refills (Maya Vault). */
+export default function Shoplet({ vault = null }: { vault?: VaultConfig }) {
   const [mode, setMode] = useState<Mode>("trial");
   const [trialId, setTrialId] = useState("");
   const [tierId, setTierId] = useState("peak");
@@ -139,6 +144,11 @@ export default function Shoplet() {
   const [forOther, setForOther] = useState(false);
   const [recipient, setRecipient] = useState({ name: "", mobile: "" });
   const [recipientError, setRecipientError] = useState("");
+  // Gutguard Daily on a saved card. The card lives only in this state until it is sent straight
+  // to Maya: it is never stored, logged or posted to our own server.
+  const [saveCard, setSaveCard] = useState(false);
+  const [card, setCard] = useState({ number: "", exp: "", cvc: "" });
+  const [cardError, setCardError] = useState("");
   const [errors, setErrors] = useState<Partial<Record<keyof FormState, string>>>({});
   const [submitError, setSubmitError] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -195,7 +205,20 @@ export default function Shoplet() {
   const isPlan = (id: string) => products.find((product) => product.id === id)?.kind === "plan";
   const planBasket = basket.some((item) => isPlan(item.id));
   // The tick is stored against the exact plan line, so any basket change unticks it.
-  const consentKey = planBasket ? `${basket[0].id}:${basket[0].price}` : "";
+  const useCard = Boolean(vault && planBasket && saveCard);
+  const cardDigits = card.number.replace(/\D/g, "");
+  const [expMonth = "", expYear = ""] = card.exp.split("/").map((part) => part.trim());
+  const cardProblem = !useCard
+    ? ""
+    : cardDigits.length < 13 || cardDigits.length > 19
+      ? "Add the card number."
+      : !/^(0[1-9]|1[0-2])$/.test(expMonth) || !/^\d{2}$/.test(expYear)
+        ? "Add the expiry as MM/YY."
+        : !/^\d{3,4}$/.test(card.cvc)
+          ? "Add the 3 or 4 digit CVC."
+          : "";
+  // The wording differs with a saved card, so switching it unticks the box too.
+  const consentKey = planBasket ? `${basket[0].id}:${basket[0].price}:${useCard ? "card" : "link"}` : "";
   const planConsent = planBasket && consentFor === consentKey;
   const quotedShipping = quoteShipping(basket, { provinceCode: form.provinceCode });
   const shippingQuote = planBasket ? { ...quotedShipping, label: "Free delivery", fee: 0, error: "" } : quotedShipping;
@@ -243,7 +266,7 @@ export default function Shoplet() {
       ? "Add your name, email and 11-digit mobile number."
       : badFields.length
         ? "Add your delivery address."
-        : recipientError);
+        : recipientError || cardError);
   // Undefined only when admin has hidden everything this page could sell - no buy button then.
   const selectedItem: Product | undefined = showPlans ? undefined : showTrials ? selectedTrial : selectedTier;
   const currentPrice = selectedItem ? priceOf(selectedItem) : null;
@@ -500,6 +523,11 @@ export default function Shoplet() {
       setSubmitError(shippingQuote.error);
       return;
     }
+    setCardError(cardProblem);
+    if (cardProblem) {
+      document.getElementById("shop-card-number")?.focus();
+      return;
+    }
     if (planBasket && !planConsent) {
       setSubmitError("Please tick the box to agree to the monthly plan.");
       return;
@@ -530,7 +558,7 @@ export default function Shoplet() {
         items: basket,
         subtotal,
         paymentMethod: "maya",
-        ...(planBasket ? { planConsent: true } : {}),
+        ...(planBasket ? { planConsent: true, planCard: useCard } : {}),
         // Read at submit, not at mount, so a referral link opened in another tab mid-session
         // still counts. Attribution is frozen into the row before the Maya redirect.
         referralSlug: readReferralSlug(),
@@ -600,6 +628,23 @@ export default function Shoplet() {
   }
 
   async function beginPayment(orderId: string) {
+    if (useCard && vault) {
+      let saved: Awaited<ReturnType<typeof startVaultSave>>;
+      try {
+        // The card goes to Maya from here; our server only ever sees Maya's token.
+        const token = await tokenizeCard(vault, { number: cardDigits, expMonth, expYear: `20${expYear}`, cvc: card.cvc });
+        saved = await startVaultSave(orderId, token);
+      } catch (caught) {
+        if (caught instanceof Error && caught.name === "MobileNotVerified") throw caught;
+        // The order is saved, so the next try pays it with Maya instead of looping on the card.
+        setSaveCard(false);
+        const reason = caught instanceof Error ? caught.message : "Your card could not be saved.";
+        throw new Error(`${reason} Try again to pay with Maya instead. Your refills will then come as a payment link.`);
+      }
+      window.localStorage.removeItem(BASKET_STORAGE_KEY);
+      window.location.assign(saved.verificationUrl ?? saved.orderUrl ?? "/shop");
+      return;
+    }
     const checkout = await startMayaCheckout(orderId);
     window.localStorage.removeItem(BASKET_STORAGE_KEY);
     window.location.assign(checkout.redirectUrl ?? checkout.orderUrl);
@@ -619,12 +664,15 @@ export default function Shoplet() {
     setSubmitting(true);
     setSubmitError("");
 
+    let verified = false;
     try {
       await verifyCheckoutCode(createdOrderId, smsCode);
+      verified = true;
       setStage("redirecting");
       await beginPayment(createdOrderId);
     } catch (caught) {
-      setStage("verify");
+      // The code was right and the payment did not start: offer the retry, not the code again.
+      setStage(verified && !(caught instanceof Error && caught.name === "MobileNotVerified") ? "payment-blocked" : "verify");
       setSubmitError(caught instanceof Error ? caught.message : "That code does not match.");
     } finally {
       setSubmitting(false);
@@ -816,6 +864,7 @@ export default function Shoplet() {
                 </div>
                 <p className="shop-note">
                   We email you a payment link before each refill, and nothing is charged until you pay it.
+                  {vault ? " Or save a card at checkout and we charge it for you on the day each refill is due." : ""}
                 </p>
                 <button type="button" className="shop-primary" onClick={() => choosePlan(selectedPlan)}>
                   <span>
@@ -1227,11 +1276,77 @@ export default function Shoplet() {
                         <strong>{peso(totalAmount)}</strong>
                       </div>
                     </div>
+                    {planBasket && vault ? (
+                      <>
+                        <label className="shop-plan-consent" htmlFor="shop-save-card">
+                          <input
+                            id="shop-save-card"
+                            type="checkbox"
+                            checked={saveCard}
+                            onChange={(event) => {
+                              setSaveCard(event.target.checked);
+                              setCardError("");
+                            }}
+                          />
+                          <span>
+                            Save my card and charge it {peso(totalAmount)} for each refill, so I do not pay a link every
+                            time. The charges stop when the plan is cancelled.
+                          </span>
+                        </label>
+                        {saveCard ? (
+                          <>
+                            <div className="shop-form-grid">
+                              <label className="shop-field" htmlFor="shop-card-number">
+                                <span>Card number</span>
+                                <input
+                                  id="shop-card-number"
+                                  inputMode="numeric"
+                                  autoComplete="cc-number"
+                                  placeholder="1234 5678 9012 3456"
+                                  value={card.number}
+                                  onChange={(event) => setCard((current) => ({ ...current, number: event.target.value.replace(/[^\d ]/g, "").slice(0, 23) }))}
+                                />
+                              </label>
+                              <div className="shop-co-two">
+                                <label className="shop-field" htmlFor="shop-card-exp">
+                                  <span>Expiry (MM/YY)</span>
+                                  <input
+                                    id="shop-card-exp"
+                                    inputMode="numeric"
+                                    autoComplete="cc-exp"
+                                    placeholder="08/29"
+                                    value={card.exp}
+                                    onChange={(event) => setCard((current) => ({ ...current, exp: event.target.value.replace(/[^\d/ ]/g, "").slice(0, 7) }))}
+                                  />
+                                </label>
+                                <label className="shop-field" htmlFor="shop-card-cvc">
+                                  <span>CVC</span>
+                                  <input
+                                    id="shop-card-cvc"
+                                    inputMode="numeric"
+                                    autoComplete="cc-csc"
+                                    placeholder="123"
+                                    value={card.cvc}
+                                    onChange={(event) => setCard((current) => ({ ...current, cvc: event.target.value.replace(/\D/g, "").slice(0, 4) }))}
+                                  />
+                                </label>
+                              </div>
+                            </div>
+                            <p className="shop-note">
+                              Maya first checks your card with a ₱10 card check on its page. Your {peso(totalAmount)} is
+                              charged right after, when you come back here. Your card goes straight to Maya: Gutguard
+                              never sees or keeps the number.
+                            </p>
+                          </>
+                        ) : null}
+                      </>
+                    ) : null}
                     {planBasket ? (
                       <>
                         <p className="shop-note">
-                          This pays for your first 30 days. We email you a payment link before each refill, and nothing
-                          is charged until you pay it.
+                          {useCard
+                            ? "This pays for your first 30 days. Before each refill we email you, then charge your saved card on the day it is due."
+                            : "This pays for your first 30 days. We email you a payment link before each refill, and nothing is charged until you pay it."}
                         </p>
                         <label className="shop-plan-consent" htmlFor="shop-plan-consent">
                           <input
@@ -1240,7 +1355,7 @@ export default function Shoplet() {
                             checked={planConsent}
                             onChange={(event) => setConsentFor(event.target.checked ? consentKey : "")}
                           />
-                          <span>{PLAN_CONSENT_TEXT}</span>
+                          <span>{useCard ? PLAN_CARD_CONSENT_TEXT : PLAN_CONSENT_TEXT}</span>
                         </label>
                       </>
                     ) : null}
@@ -1249,7 +1364,7 @@ export default function Shoplet() {
                     <div className="shop-pay-bar">
                       <button type="submit" className="shop-primary" disabled={submitting || (planBasket && !planConsent)}>
                         <span>
-                          {stage === "saving" ? "Saving your order" : `Pay ${peso(totalAmount)} with Maya`}
+                          {stage === "saving" ? "Saving your order" : `Pay ${peso(totalAmount)} ${useCard ? "by card" : "with Maya"}`}
                           <small>
                             {planBasket && !planConsent
                               ? "Tick the box above to continue."

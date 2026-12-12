@@ -158,3 +158,93 @@ export async function getMayaPaymentsByReference(reference: string): Promise<May
   if (!Array.isArray(payments)) throw new Error("Maya returned an invalid payment lookup.");
   return payments as MayaPayment[];
 }
+
+/*
+ * Maya Vault (saved cards), for Gutguard Daily refills. All SECRET key. The card itself never
+ * reaches us: the browser tokenizes it with the public key (Create Payment Token) and posts only
+ * the token to /api/maya/vault.
+ * Docs: https://developers.maya.ph/docs/maya-vault
+ */
+
+type Buyer = NonNullable<MayaCheckoutRequest["buyer"]>;
+type Redirects = MayaCheckoutRequest["redirectUrl"];
+
+export type MayaVaultCard = {
+  cardTokenId: string;
+  id: string;
+  /** PREVERIFICATION until the buyer finishes verificationUrl (3DS and a small card check), then VERIFIED. */
+  state: string;
+  cardType?: string;
+  maskedPan?: string;
+  verificationUrl?: string;
+};
+
+/** A vaulted charge: a payment, plus a verificationUrl when Maya asks 3DS for it. */
+export type MayaVaultPayment = MayaPayment & { verificationUrl?: string };
+
+function secretKey() {
+  const key = process.env.MAYA_SECRET_KEY;
+  if (!key) throw new Error("MAYA_SECRET_KEY is not set.");
+  return key;
+}
+
+const customerPath = (customerId: string) => `/payments/v1/customers/${encodeURIComponent(customerId)}`;
+const cardPath = (customerId: string, cardToken: string) => `${customerPath(customerId)}/cards/${encodeURIComponent(cardToken)}`;
+
+export async function createMayaCustomer(buyer: Buyer): Promise<{ id: string }> {
+  return (await mayaFetch("/payments/v1/customers", secretKey(), { method: "POST", body: JSON.stringify(buyer) })) as { id: string };
+}
+
+export async function createMayaCard(
+  customerId: string,
+  paymentTokenId: string,
+  redirectUrl: Redirects,
+  requestReferenceNumber: string,
+): Promise<MayaVaultCard> {
+  return (await mayaFetch(`${customerPath(customerId)}/cards`, secretKey(), {
+    method: "POST",
+    body: JSON.stringify({ paymentTokenId, isDefault: true, redirectUrl, requestReferenceNumber }),
+  })) as MayaVaultCard;
+}
+
+export async function getMayaCard(customerId: string, cardToken: string): Promise<MayaVaultCard> {
+  return (await mayaFetch(cardPath(customerId, cardToken), secretKey())) as MayaVaultCard;
+}
+
+/** Removes the card from Maya's vault, so it can never be charged again. */
+export async function deleteMayaCard(customerId: string, cardToken: string): Promise<void> {
+  await mayaFetch(cardPath(customerId, cardToken), secretKey(), { method: "DELETE" });
+}
+
+/**
+ * Create Customer Payment. Unlike Checkout, totalAmount is `{ amount }`, not `{ value }`
+ * (sandbox refuses `{ value }` with "totalAmount.amount: A valid amount is required").
+ * `items` is required by the Kount spec; Basic merchants accept it too.
+ */
+export async function chargeMayaCard(
+  customerId: string,
+  cardToken: string,
+  payload: {
+    amount: number;
+    items: NonNullable<MayaCheckoutRequest["items"]>;
+    redirectUrl: Redirects;
+    requestReferenceNumber: string;
+  },
+): Promise<MayaVaultPayment> {
+  const { amount, ...rest } = payload;
+  return (await mayaFetch(`${cardPath(customerId, cardToken)}/payments`, secretKey(), {
+    method: "POST",
+    body: JSON.stringify({ totalAmount: { amount: Number(toMayaAmount(amount)), currency: "PHP" }, ...rest }),
+  })) as MayaVaultPayment;
+}
+
+/**
+ * Cancel Payment via ID: closes an unpaid payment or Checkout session, so it can no longer be
+ * paid. Sandbox: an unopened checkout goes PENDING_TOKEN -> PAYMENT_CANCELLED.
+ */
+export async function cancelMayaPayment(paymentId: string): Promise<MayaPayment> {
+  return (await mayaFetch(`/payments/v1/payments/${encodeURIComponent(paymentId)}/cancel`, secretKey(), {
+    method: "POST",
+    body: "{}",
+  })) as MayaPayment;
+}
