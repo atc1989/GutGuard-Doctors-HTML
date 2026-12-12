@@ -1,5 +1,9 @@
-import { loadCatalog, manilaDate, orderLineName } from "@/lib/catalog";
-import { addDays, planRenewals, type PlanRow, type RenewalAction, type RenewalOrder } from "@/lib/plan-renewals";
+import { loadCatalog, manilaDate, orderLineName, verifyRefillAmounts } from "@/lib/catalog";
+import { PAYABLE_ORDER_COLUMNS, type PayableOrder } from "@/lib/maya-payable";
+import { chargeSavedCard, closeEarlierCheckout, isVaultEnabled, VAULT_CARD_COLUMNS, type VaultCard } from "@/lib/maya-vault";
+import {
+  addDays, CHARGE_DAYS, daysBetween, isLastChargeDay, planRenewals, type PlanRow, type RenewalAction, type RenewalOrder,
+} from "@/lib/plan-renewals";
 import { sendPlanEmail } from "@/lib/plans";
 import { estimateShippingWeight } from "@/lib/shipping";
 import { getSupabaseAdmin } from "@/lib/supabase-admin";
@@ -8,7 +12,9 @@ import { getSupabaseAdmin } from "@/lib/supabase-admin";
  * The daily Gutguard Daily job (GET /api/cron/plan-renewals). Reads the plans and their refill
  * orders, asks `planRenewals` what today needs, and does it with the service role. Safe to run
  * twice: a cycle write only lands while the plan is still as this run read it, and the unique
- * index on (plan_id, renewal_due) refuses a second refill for the same due date.
+ * index on (plan_id, renewal_due) refuses a second refill for the same due date. With Maya
+ * Vault on, a plan whose buyer saved a card is charged on the due date (at most once a day per
+ * order: shop_vault_charges) and gets the payment link only if the card is declined twice.
  */
 
 type Plan = PlanRow & {
@@ -24,16 +30,19 @@ export type RenewalRunResult = { today: string; done: Record<RenewalAction["type
 const PLAN_COLUMNS =
   "id, status, started_on, email, product_id, price, referral_slug, first_name, last_name, mobile, address, barangay, city, province, zip, recipient_name, recipient_mobile";
 
-export async function runPlanRenewals(now = new Date()): Promise<RenewalRunResult> {
+/** `origin`: the shop's own address, where Maya sends a buyer back to after a charge. */
+export async function runPlanRenewals(origin: string, now = new Date()): Promise<RenewalRunResult> {
   const today = manilaDate(now);
   const supabase = getSupabaseAdmin();
   const result: RenewalRunResult = {
     today,
-    done: { advance: 0, cancelOrder: 0, expire: 0, remind: 0, createOrder: 0 },
+    done: { advance: 0, cancelOrder: 0, expire: 0, remind: 0, createOrder: 0, charge: 0 },
     errors: [],
   };
 
-  const [planRows, orderRows, catalog] = await Promise.all([
+  const vault = isVaultEnabled();
+  const none = { data: [], error: null };
+  const [planRows, orderRows, catalog, cardRows, chargeRows] = await Promise.all([
     supabase.from("shop_plans").select(PLAN_COLUMNS),
     supabase
       .from("shop_orders")
@@ -41,8 +50,10 @@ export async function runPlanRenewals(now = new Date()): Promise<RenewalRunResul
       .not("renewal_due", "is", null)
       .gte("renewal_due", addDays(today, -120)),
     loadCatalog(supabase),
+    vault ? supabase.from("shop_vault_cards").select(VAULT_CARD_COLUMNS).eq("status", "active") : none,
+    vault ? supabase.from("shop_vault_charges").select("order_id, charged_on").gte("charged_on", addDays(today, -7)) : none,
   ]);
-  const failed = planRows.error ?? orderRows.error;
+  const failed = planRows.error ?? orderRows.error ?? cardRows.error ?? chargeRows.error;
   if (failed) throw new Error(`plan renewals: could not read rows (${failed.message})`);
 
   const plans = new Map(((planRows.data ?? []) as Plan[]).map((plan) => [plan.id, plan]));
@@ -57,7 +68,15 @@ export async function runPlanRenewals(now = new Date()): Promise<RenewalRunResul
     reminded: Boolean(row.renewal_reminded_at),
   }));
 
-  for (const action of planRenewals({ today, plans: [...plans.values()], orders })) {
+  // A card belongs to an email, like a plan: the active card of the plan's email pays its refills.
+  const cards = new Map(((cardRows.data ?? []) as VaultCard[]).map((card) => [card.email, card]));
+  const charged = new Map<string, string[]>();
+  for (const row of (chargeRows.data ?? []) as { order_id: string; charged_on: string }[]) {
+    charged.set(row.order_id, [...(charged.get(row.order_id) ?? []), row.charged_on]);
+  }
+  const plansWithCard = new Set([...plans.values()].filter((plan) => cards.has(plan.email)).map((plan) => plan.id));
+
+  for (const action of planRenewals({ today, plans: [...plans.values()], orders, cards: plansWithCard, charged })) {
     try {
       await apply(action);
       result.done[action.type] += 1;
@@ -85,9 +104,49 @@ export async function runPlanRenewals(now = new Date()): Promise<RenewalRunResul
         if (error) throw new Error(error.message);
         return;
       }
-      case "createOrder":
-        return sendPlanEmail(supabase, await createRefillOrder(plans.get(action.planId)!, action.due), "renewal_link");
+      case "createOrder": {
+        const plan = plans.get(action.planId)!;
+        const orderId = await createRefillOrder(plan, action.due);
+        const hasCard = cards.has(plan.email);
+        await sendPlanEmail(supabase, orderId, hasCard ? "renewal_card" : "renewal_link");
+        // Made on or after its due day (a missed run): charge it now, not on the next run.
+        // planRenewals only charges orders that already existed when it read them.
+        const late = daysBetween(action.due, today);
+        if (hasCard && CHARGE_DAYS.includes(late)) await charge(orderId, isLastChargeDay(late));
+        return;
+      }
+      case "charge":
+        return charge(action.orderId, action.last);
     }
+  }
+
+  /**
+   * Charges the saved card for this refill, at the plan's price. Anything but paid counts as not
+   * charged: a decline, a charge Maya wants 3DS for (nobody is there to do it), or an earlier
+   * payment link still open at Maya. After the last try the buyer gets the card-failed email
+   * with the payment link, which also stands in for the due-day reminder.
+   */
+  async function charge(orderId: string, last: boolean): Promise<void> {
+    const { data, error } = await supabase.from("shop_orders").select(PAYABLE_ORDER_COLUMNS).eq("id", orderId).single();
+    if (error || !data) throw new Error(`order ${orderId} not read`);
+    const order = data as PayableOrder;
+    if (order.payment_status === "paid") return;
+    const plan = order.plan_id ? plans.get(order.plan_id) : undefined;
+    const card = plan ? cards.get(plan.email) : undefined;
+    if (!plan || plan.status !== "active" || !card) throw new Error(`order ${order.order_code}: no active plan with a saved card`);
+    const amounts = verifyRefillAmounts(order, plan);
+    if (!amounts) throw new Error(`order ${order.order_code}: refill totals could not be verified`);
+
+    const earlier = await closeEarlierCheckout(supabase, order.id);
+    if (earlier === "paid") return;
+    const result = earlier === "open" ? "open" : (await chargeSavedCard(supabase, order, amounts, card, origin, today, false)).result;
+    if (result === "paid" || result === "skipped") return;
+
+    console.warn("[plan-renewals] card not charged", order.order_code, result, last ? "(last try)" : "");
+    if (!last) return;
+    await sendPlanEmail(supabase, orderId, "renewal_card_failed");
+    const reminded = await supabase.from("shop_orders").update({ renewal_reminded_at: new Date().toISOString() }).eq("id", orderId);
+    if (reminded.error) throw new Error(reminded.error.message);
   }
 
   /** Compare-and-set: lands only while the plan is active and still where this run last saw it. */
