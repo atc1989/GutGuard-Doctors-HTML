@@ -367,7 +367,7 @@ export default function OrderStatus({ orderCode }: { orderCode: string }) {
           <div className="shop-total">
             {/* The customer thinks in "Davao City", not in the internal rate zone. */}
             <span>Shipping {order.city ? `to ${order.city}` : ""}</span>
-            <strong>{order.shipping_fee ? peso(order.shipping_fee) : "For review"}</strong>
+            <strong>{order.shipping_fee ? peso(order.shipping_fee) : order.shipping_region === "Free delivery" ? "Free" : "For review"}</strong>
           </div>
           <div className="shop-total grand">
             <span>Total</span>
